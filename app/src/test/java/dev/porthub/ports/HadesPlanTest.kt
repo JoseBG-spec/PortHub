@@ -18,7 +18,8 @@ class HadesPlanTest {
         val source = tmp.newFolder()
         val engine = "x64Vk/EngineWin64sv.dll"
         val expected = recipe.data.requiredFiles + listOf("x64Vk/CursorDefault.cur", "Content/Audio/Music.bank")
-        val skip = listOf("x64/Hades.exe", "x86/Hades.exe", "Debug/x64Vk/Hades.exe", "x64Vk/Hades.pdb")
+        val skip = listOf("x64/Hades.exe", "x86/Hades.exe", "Debug/x64Vk/Hades.exe", "x64Vk/Hades.pdb",
+            "Content/Movies/MainMenuLoop.bik", "Content/Win/Packages/Launch.pkg", "Content/Win/EffectsForgeD3D11/test")
         for (path in expected + skip) File(source, path).apply { parentFile?.mkdirs(); writeText(path) }
         val plan = DataPlacer.planFiles(source, recipe.data)
         assertEquals(expected.toSet(), plan.files.map { it.second }.toSet())

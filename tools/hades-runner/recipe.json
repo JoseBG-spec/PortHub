@@ -11,14 +11,26 @@
       "steam": {
         "os": "windows",
         "depots": [1145361, 1145363],
-        "files": ["Content/**", "x64Vk/Hades.exe", "x64Vk/*.dll", "x64Vk/*.cur"]
+        "files": [
+          "Content/Audio/**", "Content/Game/**", "Content/Maps/**",
+          "Content/Movies/720p/**", "Content/Scripts/**", "Content/Subtitles/**",
+          "Content/Win/EffectsForgeVulkan/**", "Content/Win/Fonts/**",
+          "Content/Win/Maps/**", "Content/Win/Packages/720p/**",
+          "x64Vk/Hades.exe", "x64Vk/*.dll", "x64Vk/*.cur"
+        ]
       },
       "apk": { "packageName": "dev.porthub.hades" },
       "data": {
         "mode": "shared",
         "target": "PortHub/Hades/Game",
         "move": true,
-        "include": ["Content/**", "x64Vk/Hades.exe", "x64Vk/*.dll", "x64Vk/*.cur"],
+        "include": [
+          "Content/Audio/**", "Content/Game/**", "Content/Maps/**",
+          "Content/Movies/720p/**", "Content/Scripts/**", "Content/Subtitles/**",
+          "Content/Win/EffectsForgeVulkan/**", "Content/Win/Fonts/**",
+          "Content/Win/Maps/**", "Content/Win/Packages/720p/**",
+          "x64Vk/Hades.exe", "x64Vk/*.dll", "x64Vk/*.cur"
+        ],
         "requiredFiles": [
           "x64Vk/Hades.exe",
           "x64Vk/EngineWin64sv.dll",
@@ -27,7 +39,8 @@
           "x64Vk/bink2w64.dll",
           "Content/Scripts/Main.lua",
           "Content/Win/EffectsForgeVulkan/AddColor.frag",
-          "Content/Win/Packages/Launch.pkg"
+          "Content/Win/Packages/720p/Launch.pkg",
+          "Content/Movies/720p/MainMenuLoop.bik"
         ]
       }
     }

@@ -1,13 +1,14 @@
 // Translate the Steam build's MSVC methods to the Android FMOD C API.
 // Integer and pointer arguments already arrive in order via bx_import_bridge.
 #include "shim.h"
+#include "voice.h"
 #include <dlfcn.h>
 #include <limits.h>
 #include <ctype.h>
 #include <stdatomic.h>
 
 static void *core, *studio;
-static void *prepared, *mixer;
+static void *prepared, *mixer, *studio_system;
 static int suspended;
 void audio_pause(int pause)
 {
@@ -46,17 +47,7 @@ static float xmm(int index)
 }
 typedef int (*volume_t)(void *, float);
 static volume_t bus_volume, event_volume, pitch;
-// Apply a modest dialogue lift after the game's volume control. Do not
-// amplify child buses separately or change the player's mute setting.
-static int (*bus_path)(void *, char *, int, int *);
-static int set_bus(void *p)
-{
-    float level = xmm(1);
-    char name[64];
-    if (bus_path && !bus_path(p, name, sizeof name, NULL) && !strcmp(name, "bus:/VO"))
-        level *= 1.4125375f; // +3 dB
-    return bus_volume(p, level);
-}
+static int set_bus(void *p) { return bus_volume(p, xmm(1)); }
 static int set_volume(void *p) { return event_volume(p, xmm(1)); }
 static int set_pitch(void *p) { return pitch(p, xmm(1)); }
 static int (*parameter)(void *, const char *, float, int);
@@ -106,6 +97,7 @@ static int create_studio(void **out, u32 version)
 }
 static int start_studio(void *p, int channels, u32 flags, u32 low, void *extra)
 {
+    studio_system = p;
     int (*system)(void *, void **) = dlsym(studio, "FMOD_Studio_System_GetCoreSystem");
     int (*master)(void *, void **) = dlsym(core, "FMOD_System_GetMasterChannelGroup");
     int (*dsp)(void *, int, void **) = dlsym(core, "FMOD_ChannelGroup_GetDSP");
@@ -185,6 +177,16 @@ static int bank(void *p, const char *name, u32 flags, void **out)
     fprintf(stderr, "[audio] bank %s result %d\n", file, r);
     return r;
 }
+static int (*create_instance)(void *, void **);
+static voice_api voice_position;
+
+static int new_instance(void *description, void **out)
+{
+    int result = create_instance(description, out);
+    if (!result) position_voice(&voice_position, studio_system, description, *out);
+    return result;
+}
+
 static int (*event_start)(void *);
 static int play(void *p)
 {
@@ -231,10 +233,14 @@ void *audio_import(const char *dll, const char *name)
     MAP(Studio_EventInstance_SetParameterByName, parameter, set_parameter)
     MAP(Studio_EventInstance_GetPaused, paused, get_paused)
     MAP(Studio_EventInstance_IsVirtual, virtualized, is_virtual)
-    if (!strcmp(api, "FMOD_Studio_Bus_SetVolume")) {
-        bus_path = dlsym(studio, "FMOD_Studio_Bus_GetPath");
-        bus_volume = fn;
-        return set_bus;
+    MAP(Studio_Bus_SetVolume, bus_volume, set_bus)
+    if (!strcmp(api, "FMOD_Studio_EventDescription_CreateInstance")) {
+        create_instance = fn;
+        voice_position.is_3d = dlsym(studio, "FMOD_Studio_EventDescription_Is3D");
+        voice_position.path = dlsym(studio, "FMOD_Studio_EventDescription_GetPath");
+        voice_position.listener = dlsym(studio, "FMOD_Studio_System_GetListenerAttributes");
+        voice_position.set = dlsym(studio, "FMOD_Studio_EventInstance_Set3DAttributes");
+        return new_instance;
     }
     MAP(Studio_EventDescription_GetMinMaxDistance, distance, maximum)
     MAP(DSP_SetParameterFloat, dsp_float, set_dsp)

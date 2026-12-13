@@ -75,7 +75,11 @@ On a Retroid Pocket 5 with Android 13, a separate trial host used a staged copy 
 
 The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, the external storage path and first-time installation permission before release.
 
-The runner requests compressed voice samples and lifts the VO bus by 3 dB. Check overlapping lines, dialogue balance and memory pressure during longer sessions.
+## Dialogue regression
+
+The runner uses compressed voice samples and the game's volume controls. Some conversations use spatial voice templates without setting a source position. For example, on the first House visit, Hypnos's greeting had a world position but his dialogue started at the map origin, over 5,000 units from a listener with a 1,600-unit audible range. New spatial VO events now start at the listener. The game can still set the source for world chatter.
+
+On the Retroid Pocket 5, compare the nearby greeting with the first conversation with Hypnos. Listen for the complete spoken line over the music. Then check Hades, Zagreus's reply and Nyx. In a diagnostic build the game mix contained all four voices, and spatial greetings retained their world positions. The CLI test checks that only spatial VO gets the default. Check other rooms, audio outputs and longer sessions separately.
 
 ## Collision regression
 

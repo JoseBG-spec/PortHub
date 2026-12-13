@@ -297,8 +297,10 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                 )
             }
             installedRecipes.forEachIndexed { i, r ->
+                val saves = if (r.hadesAudio != null) jobs[actions.cloudKey(game)] else null
                 Button(
                     onClick = { play(r) },
+                    enabled = saves?.running != true && (r.hadesAudio == null || jobs[actions.setupKey(r)]?.running != true),
                     modifier = Modifier.fillMaxWidth().height(52.dp)
                         .let { if (i == 0) it.focusRequester(firstAction) else it }
                         .focusRing(RoundedCornerShape(26.dp), scale = 1.02f),
@@ -309,6 +311,11 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                         style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (saves != null) Text(
+                    saves.error ?: saves.message.ifBlank { saves.label },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (saves.error == null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                )
             }
             // Games played inside a shared runner have no app of their own until PortHub makes one.
             installedRecipes.filter { it.launch != null }.forEach { r ->
@@ -364,6 +371,10 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                 ) { Text("Open the Steam store page") }
             } else if (installedRecipes.isEmpty() && bestRecipe != null) {
                 val busy = jobs[actions.setupKey(bestRecipe)]?.running == true
+                val active = if (busy && bestRecipe.hadesAudio != null) {
+                    jobs[actions.downloadKey(game)]?.takeIf { it.running }
+                        ?: jobs[actions.apkKey(bestRecipe)]?.takeIf { it.running }
+                } else null
                 Button(
                     onClick = { startSetup(bestRecipe) },
                     enabled = !busy,
@@ -372,6 +383,12 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                 ) {
                     Icon(Icons.Filled.Download, null)
                     Text(if (busy) "  Setting up…" else "  Set up", style = MaterialTheme.typography.titleMedium)
+                }
+                if (active != null) {
+                    val fraction = active.progress
+                    if (fraction == null || fraction <= 0f) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    Text(active.message.ifBlank { active.label }, style = MaterialTheme.typography.bodySmall)
                 }
                 if (busy) OutlinedButton(
                     onClick = { actions.cancel(game, bestRecipe) },
@@ -392,7 +409,10 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
 
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (!game.isUnowned) key(tick) { PermissionsCard() }
+            if (!game.isUnowned) key(tick) {
+                // A private import uses a temporary read grant, even on the first install.
+                PermissionsCard(needsFileAccess = recipes.isEmpty() || recipes.any { it.data.mode != "private" })
+            }
             if (game.store == dev.porthub.store.Store.BACKUP && !game.isPlaceholder) BackupCard(game, hasRecipe = recipes.any { it.backup != null })
 
             if (recipes.isEmpty()) {
@@ -710,7 +730,7 @@ private fun missingPermissionIntent(ctx: Context, recipe: Recipe): Intent? {
     if (!s.installer.isInstalled(s.installer.knownPackage(recipe)) && !s.installer.canInstall()) {
         return Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
     }
-    val writesShared = recipe.needsGameFiles && recipe.data.mode != "saf"
+    val writesShared = recipe.needsGameFiles && recipe.data.mode !in listOf("saf", "private")
     if (writesShared && !s.placer.hasAllFilesAccess()) {
         return Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
     }
@@ -721,10 +741,10 @@ private fun missingPermissionIntent(ctx: Context, recipe: Recipe): Intent? {
 private fun key(k: Any, content: @Composable () -> Unit) = androidx.compose.runtime.key(k) { content() }
 
 @Composable
-private fun PermissionsCard() {
+private fun PermissionsCard(needsFileAccess: Boolean) {
     val ctx = LocalContext.current
     val s = PortHubApp.services
-    val files = s.placer.hasAllFilesAccess()
+    val files = !needsFileAccess || s.placer.hasAllFilesAccess()
     val install = s.installer.canInstall()
     if (files && install) return
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -854,11 +874,12 @@ private fun RecipeCard(
             }
 
             val busy = setupJob?.running == true
-            val setUpEnabled = !gone && !busy && listOf(dlJob, apkJob, dataJob).none { it?.running == true }
+            val saving = recipe.hadesAudio != null && jobs[actions.cloudKey(game)]?.running == true
+            val setUpEnabled = !gone && !busy && !saving && listOf(dlJob, apkJob, dataJob).none { it?.running == true }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 if (installed) {
                     // Installed: playing is the point, so Launch leads and setting up again steps back.
-                    Button(onClick = onLaunch, modifier = Modifier.weight(1f).focusRing(RoundedCornerShape(24.dp))) {
+                    Button(onClick = onLaunch, enabled = !saving && (recipe.hadesAudio == null || !busy), modifier = Modifier.weight(1f).focusRing(RoundedCornerShape(24.dp))) {
                         Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
                         Text(" Launch")
                     }
@@ -989,7 +1010,15 @@ private fun RecipeCard(
                 },
                 onClick = { actions.downloadGame(game, recipe) },
             )
-            if (recipe.unity != null || recipe.macos != null) Step(
+            if (recipe.hadesAudio != null) Step(
+                done = installed,
+                title = "2. Prepare Hades",
+                detail = "Install the Android runner and load the Steam files automatically",
+                job = apkJob,
+                button = "Set up",
+                enabled = setUpEnabled && s.installer.canInstall(),
+                onClick = { actions.setUp(game, recipe) },
+            ) else if (recipe.unity != null || recipe.macos != null) Step(
                 // Unity and macOS games: PortHub builds the game's own app here.
                 done = installed,
                 title = "2. Build the game for Android",
@@ -1013,7 +1042,7 @@ private fun RecipeCard(
                 enabled = !gone && s.installer.canInstall(),
                 onClick = { actions.installApk(recipe) },
             )
-            if (recipe.unity == null && recipe.macos == null && recipe.needsGameFiles && recipe.data.mode != "source" && !(game.isPlaceholder && input?.noPick == true)) Step(
+            if (recipe.hadesAudio == null && recipe.unity == null && recipe.macos == null && recipe.needsGameFiles && recipe.data.mode != "source" && !(game.isPlaceholder && input?.noPick == true)) Step(
                 done = placed,
                 title = "3. Put the game files in place",
                 detail = "To ${s.placer.destinationLabel(recipe.data)}",
@@ -1205,13 +1234,28 @@ private fun CloudSavesMenu(game: LibraryGame, recipes: List<Recipe>) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             for (r in installed) {
+                if (r.hadesAudio != null) {
+                    val available = jobs[actions.setupKey(r)]?.running != true
+                    for ((label, action) in listOf(
+                        "Import from Steam Cloud" to Actions.SaveAction.IMPORT,
+                        "Export to PortHub Saves" to Actions.SaveAction.EXPORT,
+                        "Restore a .sav file" to Actions.SaveAction.RESTORE,
+                    )) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(label) },
+                            enabled = available,
+                            onClick = { open = false; actions.transferHades(game, action) },
+                        )
+                    }
+                    continue
+                }
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text(if (r.saves != null) "Into ${r.name}" else "${r.name} (not supported yet)") },
                     enabled = r.saves != null,
                     onClick = { open = false; actions.pullCloudSaves(game, r) },
                 )
             }
-            androidx.compose.material3.DropdownMenuItem(
+            if (installed.none { it.hadesAudio != null } || s.placer.hasAllFilesAccess()) androidx.compose.material3.DropdownMenuItem(
                 text = { Text("Keep a copy in PortHub") },
                 onClick = { open = false; actions.pullCloudSaves(game, null) },
             )

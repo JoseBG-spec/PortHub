@@ -34,6 +34,15 @@ android {
     }
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets.getByName("test").java.srcDir("../tools/hades-runner/installer")
+    // Only opt-in debug builds include the experimental game runner.
+    providers.gradleProperty("porthub.hadesAssets").orNull?.let { assetsDir ->
+        sourceSets.getByName("debug").apply {
+            assets.srcDir(assetsDir)
+            manifest.srcFile("src/hades/AndroidManifest.xml")
+            res.srcDir("src/hades/res")
+        }
+    }
     packaging {
         // Extract native libs on install: libhactool.so is an executable the .nsp/.xci converter runs.
         jniLibs { useLegacyPackaging = true }

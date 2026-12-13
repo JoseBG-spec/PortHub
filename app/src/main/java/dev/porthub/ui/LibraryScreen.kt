@@ -483,7 +483,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
                 }
             }
 
-            if (loading && library.isEmpty()) {
+            if (loading && shown.isEmpty() && query.isBlank()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator()

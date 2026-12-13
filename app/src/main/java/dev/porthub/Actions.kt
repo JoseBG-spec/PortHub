@@ -9,12 +9,15 @@ import dev.porthub.ports.DEFAULT_APK_PATTERN
 import dev.porthub.ports.CatalogPort
 import dev.porthub.ports.DataSpec
 import dev.porthub.ports.Recipe
+import dev.porthub.ports.HadesSetup
+import dev.porthub.ports.HadesSaves
 import dev.porthub.store.LibraryGame
 import dev.porthub.store.Store
 import dev.porthub.steam.rootMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Asks the UI for a yes/no, with an optional link to read first ([url]); [result] gets the answer. */
@@ -36,6 +39,7 @@ class TreeRequest(val initialUri: Uri?, val title: String, val result: Completab
  * confirmation, folder picker).
  */
 class Actions(private val ctx: Context) {
+    internal val foreground = MutableStateFlow(false)
     private val s get() = PortHubApp.services
 
     private val _treeRequest = MutableStateFlow<TreeRequest?>(null)
@@ -57,6 +61,29 @@ class Actions(private val ctx: Context) {
     fun homeKey(recipe: Recipe) = "home:${recipe.id}"
     fun isoKey(recipe: Recipe) = "iso:${recipe.id}"
     fun cloudKey(game: LibraryGame) = "cloud:${game.key}"
+
+    enum class SaveAction { IMPORT, EXPORT, RESTORE }
+
+    private fun hadesSaves() = HadesSaves(ctx, s.unityBuilder.signingCertificate())
+
+    fun transferHades(game: LibraryGame, action: SaveAction) {
+        require(game.steamAppId == 1145360)
+        val key = cloudKey(game)
+        launchJob(key, "Hades saves") {
+            if (action == SaveAction.EXPORT) return@launchJob hadesSaves().export()
+            val restore = action == SaveAction.RESTORE
+            val uri = if (restore) pickFile() ?: return@launchJob "Restore cancelled" else null
+            val answer = CompletableDeferred<Boolean>()
+            _confirmRequest.value = ConfirmRequest(
+                if (restore) "Restore this Hades save?" else "Import Hades saves from Steam Cloud?",
+                "Matching slots will be replaced. A backup goes to Files → PortHub Saves first. Steam Cloud stays unchanged.",
+                if (restore) "Restore" else "Import", result = answer
+            )
+            if (!answer.await()) return@launchJob "Cancelled"
+            if (uri != null) hadesSaves().restore(uri)
+            else hadesSaves().fromSteam(s.cloudSaves, false) { msg -> s.jobs.update(key) { it.copy(message = msg) } }
+        }
+    }
 
     /**
      * Downloads the game's Steam Cloud saves (never uploads): into [recipe]'s save folder when it maps them
@@ -150,6 +177,11 @@ class Actions(private val ctx: Context) {
     fun setUp(game: LibraryGame, recipe: Recipe) {
         val key = setupKey(recipe)
         launchJob(key, "Setting up ${recipe.name}") {
+            val firstHadesInstall = recipe.hadesAudio != null && !s.installer.isInstalled(HadesSetup.PACKAGE)
+            if (recipe.hadesAudio != null) {
+                check(game.steamAppId == 1145360)
+                (recipe.unavailable ?: HadesSetup.incompatibility(ctx))?.let { error(it) }
+            }
             if (recipe.needsGameFiles) {
                 val step1 = if (game.store == Store.BACKUP) "importing your backup" else "downloading from ${game.store.label}"
                 val steps = if (recipe.unity != null || recipe.embed != null) 2 else 3
@@ -166,6 +198,24 @@ class Actions(private val ctx: Context) {
                 // Unity games: PortHub builds the game's own app on the device (and copies its bundles).
                 s.jobs.update(key) { it.copy(message = "Step 2 of 2: building ${game.name} for Android") }
                 track(apkKey(recipe), "Building ${game.name}") { doUnityBuild(game, recipe, it) }
+            } else if (recipe.hadesAudio != null) {
+                s.jobs.update(key) { it.copy(message = "Step 2 of 2: preparing Hades") }
+                track(apkKey(recipe), "Preparing Hades") { k ->
+                    val root = s.files.dir(game)
+                    val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        s.placer.plan(root, recipe.data)
+                    }
+                    val apk = HadesSetup.build(ctx, recipe, root, plan, s.embedBuilder) { p, m ->
+                        s.jobs.update(k) { it.copy(progress = p, message = m) }
+                    }
+                    try {
+                        s.jobs.update(k) { it.copy(progress = null, message = "Confirm installation in Android") }
+                        check(s.installer.install(apk) == HadesSetup.PACKAGE)
+                    } finally {
+                        apk.delete()
+                    }
+                    "Installed Hades"
+                }
             } else if (recipe.embed != null) {
                 // Ports that import a game built into their APK: the game goes into the port's app, nothing is copied.
                 s.jobs.update(key) { it.copy(message = "Step 2 of 2: adding ${game.name} to the port's app") }
@@ -184,8 +234,25 @@ class Actions(private val ctx: Context) {
                 s.jobs.update(key) { it.copy(message = "Adding ${game.name} to the home screen") }
                 runCatching { track(homeKey(recipe), "Adding ${game.name} to the home screen") { doHomeApp(game, recipe, it) } }
             }
-            launchPort(recipe, game)
+            if (recipe.hadesAudio != null) {
+                if (firstHadesInstall) {
+                    s.jobs.update(key) { it.copy(message = "Checking Steam Cloud saves") }
+                    val saveStatus = try {
+                        kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                            hadesSaves().fromSteam(s.cloudSaves, true) { msg -> s.jobs.update(key) { it.copy(message = msg) } }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) { null } ?: "Cloud import unavailable. Retry from the cloud menu."
+                    s.jobs.set(cloudKey(game), JobState("Hades saves", message = saveStatus, running = false))
+                }
+                s.jobs.update(key) { it.copy(message = "Return to PortHub to finish opening Hades") }
+                foreground.first { it }
+            }
+            val launched = launchPort(recipe, game)
+            if (recipe.hadesAudio != null) check(launched) { "Could not launch the signed Hades runner" }
             "Ready" + when {
+                recipe.hadesAudio != null -> ""
                 recipe.embed != null -> " — the port imports the game the first time it opens"
                 recipe.data.mode == "stage" -> " — now follow the steps under \"Finish in the port\""
                 recipe.data.mode == "source" -> " — pick ${game.meta["path"]} when the port asks for your game"
@@ -204,6 +271,16 @@ class Actions(private val ctx: Context) {
                 .apply { launchFlags(l).forEach { (k, v) -> putExtra(k, v) } }
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } ?: s.installer.launchIntent(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
+        if (recipe.hadesAudio != null) {
+            val cert = s.unityBuilder.signingCertificate() ?: return false
+            if (pkg != HadesSetup.PACKAGE || android.os.Build.VERSION.SDK_INT < 30 ||
+                !ctx.packageManager.hasSigningCertificate(pkg, cert, android.content.pm.PackageManager.CERT_INPUT_RAW_X509)) return false
+            if (game?.steamAppId == 1145360) {
+                val root = HadesSetup.sourceUri(ctx, s.files.dir(game))
+                intent.clipData = android.content.ClipData.newRawUri("Hades", root)
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            }
+        }
         ctx.startActivity(intent)
         game?.let { s.history.played(it.key) }
         // Semi-automatic: float the steps left to do inside the port over it (when the player turned that on).

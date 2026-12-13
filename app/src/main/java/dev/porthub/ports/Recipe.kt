@@ -58,6 +58,8 @@ data class Recipe(
     val embed: EmbedSpec? = null,
     /** Set for macOS games run by PortHub's macOS runner (tools/macos-runner): PortHub builds the game's app on the device. */
     val macos: MacosSpec? = null,
+    /** Android audio libraries for the optional Steam Hades runner. */
+    val hadesAudio: FmodSpec? = null,
 ) {
     /** "none" recipes are launchers that fetch the game from Steam themselves. */
     val needsGameFiles: Boolean get() = data.mode != "none"
@@ -175,6 +177,7 @@ data class DataSpec(
      * shared: copy into a fixed folder in shared storage the port reads directly.
      * stage:  copy into a shared folder, then the user picks it inside the port's importer.
      * saf:    the user picks a folder (often the port's own DocumentsProvider) and we copy into it.
+     * private: the runner imports from a temporary read grant on the Steam download.
      * none:   nothing to copy; the port downloads or imports the game itself.
      */
     val mode: String,
@@ -405,7 +408,13 @@ private data class RecipeFile(val version: Int, val recipes: List<Recipe>)
 val PortJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
 
 class RecipeRepository(val all: List<Recipe>) {
-    constructor(context: Context) : this(context.assets.open("recipes.json").use { parse(it.readBytes().decodeToString()) })
+    constructor(context: Context) : this(buildList {
+        addAll(context.assets.open("recipes.json").use { parse(it.readBytes().decodeToString()) })
+        if (context.assets.list("hades")?.contains("runner.apk") == true) {
+            val recipe = context.assets.open("hades/recipe.json").use { parse(it.readBytes().decodeToString()).single() }
+            add(recipe.copy(unavailable = recipe.unavailable ?: HadesSetup.incompatibility(context)))
+        }
+    })
 
     companion object {
         /** Reads a recipes.json file. */
@@ -417,7 +426,8 @@ class RecipeRepository(val all: List<Recipe>) {
     /** Steam games match by app id; GOG/Epic games by title against [Recipe.game]. */
     fun forGame(g: dev.porthub.store.LibraryGame): List<Recipe> = all.filter { r ->
         val appId = g.steamAppId
-        if (g.store == dev.porthub.store.Store.BACKUP) {
+        if (r.hadesAudio != null) g.store == dev.porthub.store.Store.STEAM && appId == 1145360
+        else if (g.store == dev.porthub.store.Store.BACKUP) {
             // The scanner already matched the dump by hash / header id / title id.
             r.id in g.meta["recipes"].orEmpty().split(',')
         } else if (r.backup != null) false

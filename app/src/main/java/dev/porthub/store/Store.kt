@@ -32,8 +32,15 @@ data class LibraryGame(
 class GameFiles(private val context: Context) {
     private val prefs = context.getSharedPreferences("game_files", Context.MODE_PRIVATE)
 
-    fun dir(game: LibraryGame): File =
-        File(context.getExternalFilesDir(null) ?: context.filesDir, "${game.store.name.lowercase()}/${game.id}")
+    fun dir(game: LibraryGame): File {
+        val relative = "${game.store.name.lowercase()}/${game.id}"
+        // Keep an existing Hades fallback download addressable if external storage reappears.
+        if (game.steamAppId == 1145360) {
+            val internal = File(context.filesDir, relative)
+            if (internal.isDirectory) return internal
+        }
+        return File(context.getExternalFilesDir(null) ?: context.filesDir, relative)
+    }
 
     fun isDownloaded(game: LibraryGame) = prefs.getBoolean("done_${game.key}", false) && dir(game).exists()
     fun downloadedBranch(game: LibraryGame): String? = prefs.getString("branch_${game.key}", null)

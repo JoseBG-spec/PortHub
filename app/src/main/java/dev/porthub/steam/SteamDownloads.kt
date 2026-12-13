@@ -149,15 +149,17 @@ class SteamDownloads(private val steam: SteamManager) {
             }
             dd.removeListener(listener)
         }
-        if (attempt < DEPOT_LIST_ATTEMPTS && failure?.let(::isMissingDepotList) == true) {
+        val retrySeconds = depotRetrySeconds(attempt, failure?.message, depotBytes.isNotEmpty())
+        if (retrySeconds != null) {
             Log.w(TAG, "no depot list on attempt $attempt, asking Steam again", failure)
-            onProgress(0f, "Steam didn't list the game's files yet, asking again…")
-            delay(3_000L * attempt)
+            onProgress(0f, "Waiting for Steam’s file list. Attempt ${attempt + 1} of $DEPOT_LIST_ATTEMPTS in ${retrySeconds}s.")
+            delay(retrySeconds * 1000L)
+            lastProgress.set(System.currentTimeMillis())
             continue
         }
         // A request inside DepotDownloader that Steam didn't answer in time (JavaSteam cancels it, with no
         // message). Files already written are kept, so another run picks up where this one stopped.
-        if (attempt < DEPOT_LIST_ATTEMPTS && failure?.isSteamTimeout() == true) {
+        if (attempt < TIMEOUT_ATTEMPTS && failure?.isSteamTimeout() == true) {
             Log.w(TAG, "Steam request timed out on attempt $attempt, trying again", failure)
             onProgress(0f, "Steam didn't answer in time, trying again…")
             delay(3_000L * attempt)
@@ -181,12 +183,6 @@ class SteamDownloads(private val steam: SteamManager) {
         onProgress(1f, "Download complete")
     }
 
-    /** DepotDownloader's errors for an app-info answer that came without its depots. */
-    private fun isMissingDepotList(error: Throwable): Boolean {
-        val m = error.message ?: return false
-        return m.startsWith("Couldn't find any depots") || (m.startsWith("Depot ") && m.contains(" not listed for app "))
-    }
-
     /**
      * DepotDownloader 1.8.0 can download only the files that match a list (its -filelist option), but JavaSteam's
      * API doesn't expose it: the switch and the patterns are in its private Config, which each item's settings are
@@ -204,7 +200,16 @@ class SteamDownloads(private val steam: SteamManager) {
 
     companion object {
         private const val TAG = "SteamDownloads"
-        private const val DEPOT_LIST_ATTEMPTS = 3
+        // The first five requests returned no depots during a cold Hades library refresh.
+        private const val DEPOT_LIST_ATTEMPTS = 6
+        private const val TIMEOUT_ATTEMPTS = 3
         private const val STALL_MS = 120_000L
+
+        internal fun depotRetrySeconds(attempt: Int, message: String?, started: Boolean): Int? {
+            if (started || attempt !in 1 until DEPOT_LIST_ATTEMPTS || message == null) return null
+            val missing = message.startsWith("Couldn't find any depots") ||
+                (message.startsWith("Depot ") && message.contains(" not listed for app "))
+            return if (missing) minOf(3 * attempt, 9) else null
+        }
     }
 }

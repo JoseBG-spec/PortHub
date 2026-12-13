@@ -32,6 +32,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
@@ -133,8 +135,21 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     /** Last error JavaSteam's DepotDownloader logged; surfaced when a download stalls. */
     @Volatile var lastDownloadError: String? = null
 
-    @Volatile var licenses: List<License> = emptyList()
-        private set
+    @Volatile private var licenses: List<License> = emptyList()
+
+    // A cold refresh asks Steam for thousands of package and app records. Give a
+    // foreground download a short head start before issuing more background batches.
+    internal val depotPriority = DepotPriority()
+
+    /** Cached library entries are visible before this connection receives its license list. */
+    internal suspend fun awaitDownloadReady(status: (String) -> Unit): List<License> =
+        waitForSteamDownload(status) {
+            val state = _state.value
+            check(state !is SteamState.Failed) { "Steam sign-in failed. Sign in again in Accounts." }
+            check(wantOnline || hasSavedLogin) { "Sign in to Steam in Accounts to download games." }
+            if (!client.isConnected && wantOnline && pending == null) reconnect()
+            if (!client.isConnected || !loggedOn) null else licenses
+        }
 
     private sealed interface Pending {
         data object Resume : Pending
@@ -200,10 +215,12 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         callbacks.subscribe(DisconnectedCallback::class.java) { onDisconnected(it) }
         callbacks.subscribe(LoggedOnCallback::class.java) { onLoggedOn(it) }
         callbacks.subscribe(LoggedOffCallback::class.java) { cb ->
+            loggedOn = false
+            licenses = emptyList()
             Log.i(TAG, "Logged off: ${cb.result}")
         }
         callbacks.subscribe(LicenseListCallback::class.java) { cb ->
-            if (cb.result == EResult.OK) {
+            if (wantOnline && cb.result == EResult.OK) {
                 licenses = cb.licenseList
                 scope.launch { refreshLibrary() }
             }
@@ -256,6 +273,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun begin(p: Pending) {
+        licenses = emptyList()
         pending = p
         wantOnline = true
         _state.value = SteamState.Connecting
@@ -363,6 +381,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     private fun onDisconnected(cb: DisconnectedCallback) {
         Log.i(TAG, "disconnected, userInitiated=${cb.isUserInitiated}")
         loggedOn = false
+        licenses = emptyList()
         if (!cb.isUserInitiated && wantOnline) {
             // An auth session dies with its connection; a fresh one starts on reconnect.
             if (pending is Pending.Qr || pending is Pending.Password) authJob?.cancel()
@@ -427,6 +446,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         val appIds = pkgRequests.chunked(CHUNK).map { chunk ->
             async {
                 gate.withPermit {
+                    depotPriority.yieldLibrary()
                     val ids = ArrayList<Int>()
                     for (cb in productInfo(emptyList(), chunk)) for (pkg in cb.packages.values) {
                         var kv = pkg.keyValues
@@ -442,6 +462,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         val tokens = appIds.chunked(CHUNK).map { chunk ->
             async {
                 gate.withPermit {
+                    depotPriority.yieldLibrary()
                     retrying("access tokens") {
                         val job = apps.picsGetAccessTokens(chunk, emptyList())
                         job.timeout = JOB_TIMEOUT_MS
@@ -460,6 +481,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         appIds.chunked(APP_INFO_CHUNK).map { chunk ->
             async {
                 infoGate.withPermit {
+                    depotPriority.yieldLibrary()
                     val reqs = chunk.map { PICSRequest(it, tokens[it] ?: 0L) }
                     for (cb in productInfo(reqs, emptyList())) {
                         infos.addAndGet(cb.apps.size)
@@ -697,3 +719,47 @@ fun OwnedGame.toLibraryGame() = dev.porthub.store.LibraryGame(
     imageUrl = headerUrl,
     meta = mapOf("branches" to branches.joinToString(",")),
 )
+
+/** Null means connecting, an empty list means signed in and still syncing. */
+internal suspend fun <T> waitForSteamDownload(
+    status: (String) -> Unit,
+    timeoutMs: Long = 90_000,
+    snapshot: () -> List<T>?,
+): List<T> {
+    var previous: String? = null
+    return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+        var ready = snapshot()
+        while (ready.isNullOrEmpty()) {
+            val message = if (ready == null) "Connecting to Steam…" else "Waiting for Steam game licenses…"
+            if (message != previous) status(message)
+            previous = message
+            delay(250)
+            ready = snapshot()
+        }
+        ready
+    } ?: error("Steam did not finish syncing game licenses. Check your connection and Steam account.")
+}
+
+internal class DepotPriority {
+    private val waiting = MutableStateFlow(0)
+
+    fun start(scope: CoroutineScope): AutoCloseable {
+        waiting.update { it + 1 }
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        fun release() {
+            if (released.compareAndSet(false, true)) waiting.update { it - 1 }
+        }
+        val expiry = scope.launch {
+            delay(15_000)
+            release()
+        }
+        return AutoCloseable {
+            release()
+            expiry.cancel()
+        }
+    }
+
+    suspend fun yieldLibrary() {
+        if (waiting.value > 0) waiting.first { it == 0 }
+    }
+}

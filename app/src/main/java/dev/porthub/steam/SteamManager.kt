@@ -32,6 +32,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
@@ -134,6 +136,10 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     @Volatile var lastDownloadError: String? = null
 
     @Volatile private var licenses: List<License> = emptyList()
+
+    // A cold refresh asks Steam for thousands of package and app records. Give a
+    // foreground download a short head start before issuing more background batches.
+    internal val depotPriority = DepotPriority()
 
     /** Cached library entries are visible before this connection receives its license list. */
     internal suspend fun awaitDownloadReady(status: (String) -> Unit): List<License> =
@@ -440,6 +446,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         val appIds = pkgRequests.chunked(CHUNK).map { chunk ->
             async {
                 gate.withPermit {
+                    depotPriority.yieldLibrary()
                     val ids = ArrayList<Int>()
                     for (cb in productInfo(emptyList(), chunk)) for (pkg in cb.packages.values) {
                         var kv = pkg.keyValues
@@ -455,6 +462,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         val tokens = appIds.chunked(CHUNK).map { chunk ->
             async {
                 gate.withPermit {
+                    depotPriority.yieldLibrary()
                     retrying("access tokens") {
                         val job = apps.picsGetAccessTokens(chunk, emptyList())
                         job.timeout = JOB_TIMEOUT_MS
@@ -473,6 +481,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         appIds.chunked(APP_INFO_CHUNK).map { chunk ->
             async {
                 infoGate.withPermit {
+                    depotPriority.yieldLibrary()
                     val reqs = chunk.map { PICSRequest(it, tokens[it] ?: 0L) }
                     for (cb in productInfo(reqs, emptyList())) {
                         infos.addAndGet(cb.apps.size)
@@ -729,4 +738,28 @@ internal suspend fun <T> waitForSteamDownload(
         }
         ready
     } ?: error("Steam did not finish syncing game licenses. Check your connection and Steam account.")
+}
+
+internal class DepotPriority {
+    private val waiting = MutableStateFlow(0)
+
+    fun start(scope: CoroutineScope): AutoCloseable {
+        waiting.update { it + 1 }
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        fun release() {
+            if (released.compareAndSet(false, true)) waiting.update { it - 1 }
+        }
+        val expiry = scope.launch {
+            delay(15_000)
+            release()
+        }
+        return AutoCloseable {
+            release()
+            expiry.cancel()
+        }
+    }
+
+    suspend fun yieldLibrary() {
+        if (waiting.value > 0) waiting.first { it == 0 }
+    }
 }

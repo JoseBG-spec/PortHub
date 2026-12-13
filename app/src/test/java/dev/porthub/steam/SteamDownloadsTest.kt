@@ -2,6 +2,7 @@ package dev.porthub.steam
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.async
 
 class SteamDownloadsTest {
     @Test fun retriesOnlyMissingListsBeforeTransferAndStopsAfterTenAttempts() {
@@ -31,5 +32,18 @@ class SteamDownloadsTest {
     @Test fun missingLicensesHaveABoundedWait() = kotlinx.coroutines.runBlocking {
         val error = runCatching { waitForSteamDownload<Int>({}, timeoutMs = 30) { emptyList() } }.exceptionOrNull()
         assertTrue(error is IllegalStateException)
+    }
+
+    @Test fun libraryWaitsForEachPendingDownloadAndResumesOnRelease() = kotlinx.coroutines.runBlocking {
+        val priority = DepotPriority()
+        val first = priority.start(this)
+        val second = priority.start(this)
+        val refresh = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { priority.yieldLibrary() }
+        first.close()
+        first.close()
+        kotlinx.coroutines.yield()
+        assertFalse(refresh.isCompleted)
+        second.close()
+        kotlinx.coroutines.withTimeout(1000) { refresh.await() }
     }
 }

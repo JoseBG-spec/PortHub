@@ -32,6 +32,19 @@ class SteamDownloads(private val steam: SteamManager) {
         onReady: () -> Unit,
         onProgress: (Float, String) -> Unit,
     ) = withContext(Dispatchers.IO) {
+        val priority = steam.depotPriority.start(this)
+        try {
+            transfer(appId, dir, os, branch, osArch, depots, files, previousRunCompleted, onReady, priority, onProgress)
+        } finally {
+            priority.close()
+        }
+    }
+
+    private suspend fun transfer(
+        appId: Int, dir: File, os: String, branch: String, osArch: String?, depots: List<Int>,
+        files: List<String>, previousRunCompleted: Boolean, onReady: () -> Unit,
+        priority: AutoCloseable, onProgress: (Float, String) -> Unit,
+    ) {
         val firstLicenses = steam.awaitDownloadReady { onProgress(0f, it) }
         onProgress(0f, "Checking Steam game files…")
         onReady()
@@ -83,7 +96,7 @@ class SteamDownloads(private val steam: SteamManager) {
             }
 
             override fun onChunkCompleted(depotId: Int, depotPercentComplete: Float, compressedBytes: Long, uncompressedBytes: Long) {
-                firstChunk.compareAndSet(0L, android.os.SystemClock.elapsedRealtime())
+                if (firstChunk.compareAndSet(0L, android.os.SystemClock.elapsedRealtime())) priority.close()
                 depotFraction[depotId] = asFraction(depotPercentComplete)
                 depotBytes[depotId] = compressedBytes
                 report()

@@ -61,14 +61,17 @@ class ApkInstaller(private val context: Context, private val http: OkHttpClient)
         return PortJson.decodeFromString(GhRelease.serializer(), getJson(api, repo))
     }
 
-    private fun pick(release: GhRelease, pattern: String, repo: String?): ResolvedApk {
+    private fun pick(release: GhRelease, pattern: String, repo: String?, extra: Boolean = false): ResolvedApk {
         val rx = Regex(pattern, RegexOption.IGNORE_CASE)
         val candidates = release.assets.filter { rx.containsMatchIn(it.name) }
             .ifEmpty { release.assets.filter { zipFallback(pattern, it.name) } }
-        val asset = candidates.firstOrNull { "arm64" in it.name.lowercase() }
-            ?: candidates.firstOrNull { "universal" in it.name.lowercase() }
-            ?: candidates.firstOrNull()
-            ?: error("No asset matching $pattern in $repo ${release.tag_name}")
+        check(candidates.isNotEmpty()) { "No asset matching $pattern in $repo ${release.tag_name}" }
+        val asset = if (extra) candidates.first() else {
+            val abis = Build.SUPPORTED_ABIS.toList()
+            val index = compatibleAsset(candidates.map { it.name }, abis)
+                ?: error("No Android build of $repo matches this device (${abis.joinToString()}).")
+            candidates[index]
+        }
         return ResolvedApk(asset.browser_download_url, asset.name, release.tag_name)
     }
 
@@ -83,7 +86,7 @@ class ApkInstaller(private val context: Context, private val http: OkHttpClient)
     suspend fun resolveExtras(src: ApkSource): List<ResolvedApk> = withContext(Dispatchers.IO) {
         if (src.extraAssets.isEmpty()) return@withContext emptyList()
         val release = fetchRelease(src)
-        src.extraAssets.map { pick(release, it, src.repo) }
+        src.extraAssets.map { pick(release, it, src.repo, extra = true) }
     }
 
     suspend fun download(
@@ -105,19 +108,21 @@ class ApkInstaller(private val context: Context, private val http: OkHttpClient)
             r.body.byteStream().use { input ->
                 tmp.outputStream().use { output ->
                     val buf = ByteArray(256 * 1024)
+                    val meter = dev.porthub.store.SpeedMeter()
                     var done = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
                         output.write(buf, 0, n)
                         done += n
-                        onProgress(if (total > 0) done.toFloat() / total else null)
+                        if (meter.shouldEmit()) onProgress(if (total > 0) done.toFloat() / total else null)
                     }
                 }
             }
         }
         out.delete()
-        tmp.renameTo(out)
+        check(tmp.renameTo(out)) { "Could not save ${out.name}. Check available storage." }
+        onProgress(1f)
         if (out.name.endsWith(".zip", ignoreCase = true)) unzipApk(out) else out
     }
 
@@ -153,7 +158,13 @@ class ApkInstaller(private val context: Context, private val http: OkHttpClient)
 
     /** Starts a PackageInstaller session; Android shows its own confirmation dialog. */
     suspend fun install(apk: File): String = withContext(Dispatchers.IO) {
-        val pkg = packageNameOf(apk) ?: error("Not a valid APK: ${apk.name}")
+        val archive = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+            ?: error("Not a valid APK: ${apk.name}")
+        val minSdk = archive.applicationInfo?.minSdkVersion ?: 1
+        check(Build.VERSION.SDK_INT >= minSdk) {
+            "This build requires Android API $minSdk or newer. Your device uses API ${Build.VERSION.SDK_INT}."
+        }
+        val pkg = archive.packageName
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(pkg)
@@ -253,4 +264,29 @@ class InstallResultReceiver : BroadcastReceiver() {
         }
         ApkInstaller.waiting[session]?.complete(status to message)
     }
+}
+
+/** Prefer the device's primary ABI, then universal builds, then a supported fallback ABI.
+ * Untagged releases are common. Leave those to Android's package checks. */
+internal fun compatibleAsset(names: List<String>, abis: List<String>): Int? {
+    val tags = Regex("""(?<![a-z0-9])(arm64(?:-v8a)?|aarch64|armeabi-v7a|armv7a?|x86[_-]64|x86|universal)(?![a-z0-9])""")
+    fun rank(name: String): Int? {
+        val found = tags.findAll(name.lowercase()).map { it.value }.toList()
+        if (found.isEmpty()) return Int.MAX_VALUE
+        return found.mapNotNull {
+            val abi = when (it) {
+                "arm64", "aarch64" -> "arm64-v8a"
+                "armv7", "armv7a" -> "armeabi-v7a"
+                "x86-64" -> "x86_64"
+                else -> it
+            }
+            when {
+                abi == "universal" -> 1
+                abi == abis.firstOrNull() -> 0
+                abi in abis -> abis.indexOf(abi) + 1
+                else -> null
+            }
+        }.minOrNull()
+    }
+    return names.indices.mapNotNull { i -> rank(names[i])?.let { i to it } }.minByOrNull { it.second }?.first
 }

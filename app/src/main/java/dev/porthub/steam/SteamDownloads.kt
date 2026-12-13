@@ -5,6 +5,8 @@ import `in`.dragonbra.javasteam.depotdownloader.DepotDownloader
 import `in`.dragonbra.javasteam.depotdownloader.IDownloadListener
 import `in`.dragonbra.javasteam.depotdownloader.data.AppItem
 import `in`.dragonbra.javasteam.depotdownloader.data.DownloadItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
@@ -47,17 +49,19 @@ class SteamDownloads(private val steam: SteamManager) {
         val depotFraction = ConcurrentHashMap<Int, Float>()
         val depotBytes = ConcurrentHashMap<Int, Long>()
         var failure: Throwable? = null
-        val lastProgress = AtomicLong(System.currentTimeMillis())
+        val expected = depots.distinct().size
+        val lastProgress = AtomicLong(android.os.SystemClock.elapsedRealtime())
         val lastUiUpdate = AtomicLong(0)
         val firstChunk = AtomicLong(0)
         steam.lastDownloadError = null
 
         fun report(force: Boolean = false, status: String? = null) {
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             lastProgress.set(now)
-            if (!force && now - lastUiUpdate.get() < 250) return
-            lastUiUpdate.set(now)
-            val fraction = if (depotFraction.isEmpty()) 0f else depotFraction.values.average().toFloat()
+            val previous = lastUiUpdate.get()
+            if (!force && (now - previous < 250 || !lastUiUpdate.compareAndSet(previous, now))) return
+            if (force) lastUiUpdate.set(now)
+            val fraction = transferFraction(depotFraction.values, expected)
             val mb = depotBytes.values.sum() / 1_048_576.0
             val secs = (now - firstChunk.get()) / 1000.0
             val line = when {
@@ -70,14 +74,14 @@ class SteamDownloads(private val steam: SteamManager) {
 
         fun asFraction(v: Float) = if (v > 1f) v / 100f else v
 
-        val listener = object : IDownloadListener {
+        fun listener(wake: CompletableDeferred<Unit>) = object : IDownloadListener {
             override fun onStatusUpdate(message: String) {
                 Log.i(TAG, message)
                 report(status = message)
             }
 
             override fun onChunkCompleted(depotId: Int, depotPercentComplete: Float, compressedBytes: Long, uncompressedBytes: Long) {
-                firstChunk.compareAndSet(0L, System.currentTimeMillis())
+                firstChunk.compareAndSet(0L, android.os.SystemClock.elapsedRealtime())
                 depotFraction[depotId] = asFraction(depotPercentComplete)
                 depotBytes[depotId] = compressedBytes
                 report()
@@ -97,6 +101,7 @@ class SteamDownloads(private val steam: SteamManager) {
             override fun onDownloadFailed(item: DownloadItem, error: Throwable) {
                 Log.e(TAG, "download failed", error)
                 failure = error
+                wake.complete(Unit)
             }
         }
 
@@ -115,6 +120,9 @@ class SteamDownloads(private val steam: SteamManager) {
         // DepotDownloader then reports that it found no depots; asking again moments later works.
         for (attempt in 1..DEPOT_LIST_ATTEMPTS) {
         failure = null
+        val wake = CompletableDeferred<Unit>()
+        val listener = listener(wake)
+        lastProgress.set(android.os.SystemClock.elapsedRealtime())
         DepotDownloader(
             steamClient = steam.client,
             licenses = steam.licenses,
@@ -136,10 +144,10 @@ class SteamDownloads(private val steam: SteamManager) {
             // DepotDownloader 1.8.0 waits forever if a chunk fails (its pending counter never drops),
             // so watch for progress ourselves and give up with the last error it logged.
             val completion = dd.getCompletion()
-            while (!completion.isDone) {
-                delay(2_000)
-                if (failure != null) break
-                if (System.currentTimeMillis() - lastProgress.get() > STALL_MS) {
+            // Wake immediately on either completion or failure. The timer only checks for stalls.
+            completion.whenComplete { _, _ -> wake.complete(Unit) }
+            while (withTimeoutOrNull(2_000) { wake.await() } == null) {
+                if (android.os.SystemClock.elapsedRealtime() - lastProgress.get() > STALL_MS) {
                     val why = steam.lastDownloadError?.let { ": $it" } ?: ""
                     throw IllegalStateException("Download stalled (no progress for ${STALL_MS / 1000} s)$why")
                 }
@@ -162,7 +170,7 @@ class SteamDownloads(private val steam: SteamManager) {
                 delay(1000L)
             }
             onProgress(0f, "Checking Steam files · Attempt ${attempt + 1} of $DEPOT_LIST_ATTEMPTS")
-            lastProgress.set(System.currentTimeMillis())
+            lastProgress.set(android.os.SystemClock.elapsedRealtime())
             continue
         }
         // A request inside DepotDownloader that Steam didn't answer in time (JavaSteam cancels it, with no
@@ -212,6 +220,11 @@ class SteamDownloads(private val steam: SteamManager) {
         private const val DEPOT_LIST_ATTEMPTS = 6
         private const val TIMEOUT_ATTEMPTS = 3
         private const val STALL_MS = 120_000L
+
+        // Count explicitly requested depots before their first chunk arrives. Only the
+        // successful completion path can report 100%, including auto-discovered depots.
+        internal fun transferFraction(values: Collection<Float>, expected: Int): Float =
+            (values.sum() / maxOf(expected, values.size, 1)).coerceIn(0f, .99f)
 
         internal fun depotRetrySeconds(attempt: Int, message: String?, started: Boolean): Int? {
             if (started || attempt !in 1 until DEPOT_LIST_ATTEMPTS || message == null) return null

@@ -103,9 +103,10 @@ import dev.porthub.store.LibraryGame
 fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val s = PortHubApp.services
     val library by s.library.collectAsStateWithLifecycle()
-    val unowned by s.unowned.collectAsStateWithLifecycle()
+    val ownedGame = library.firstOrNull { it.key == gameKey }
+    val unowned = if (ownedGame == null) s.discover.collectAsStateWithLifecycle().value else emptyList()
     val catalogPorts by s.catalog.ports.collectAsStateWithLifecycle()
-    val game = library.firstOrNull { it.key == gameKey } ?: unowned.firstOrNull { it.key == gameKey }
+    val game = ownedGame ?: unowned.firstOrNull { it.key == gameKey }
         ?: run { Text("Game not found in your library."); return }
 
     val offers = remember(game, catalogPorts) { Offers.forGame(game, s.recipes, s.catalog.matchesFor(game.name)) }

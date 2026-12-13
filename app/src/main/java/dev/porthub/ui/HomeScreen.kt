@@ -41,8 +41,9 @@ import kotlin.math.*
 
 private val navItems = listOf(
     "Home" to Icons.Outlined.Home, "Library" to Icons.Outlined.GridView,
+    "Discover" to Icons.Outlined.Explore,
     "Installed" to Icons.Outlined.DownloadDone, "Consoles" to Icons.Outlined.SportsEsports,
-    "Accounts" to Icons.Outlined.Person,
+    "Accounts" to Icons.Outlined.Person, "Settings" to Icons.Outlined.Settings,
 )
 private val tile = RoundedCornerShape(12.dp)
 private val line = Color(0xFF494752)
@@ -102,8 +103,9 @@ private fun Navigation(active: String, focus: FocusRequester, navigate: (String)
     val free = remember { disk.usableSpace }
     val total = remember { disk.totalSpace.coerceAtLeast(1) }
     val colors = MaterialTheme.colorScheme
-    Column(modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Row(Modifier.height(58.dp).align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+    val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 540
+    Column(modifier.verticalScroll(rememberScrollState()).padding(if (compact) 6.dp else 12.dp)) {
+        Row(Modifier.height(if (compact) 38.dp else 58.dp).align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.SportsEsports, null, Modifier.size(32.dp), tint = colors.primary)
             Spacer(Modifier.width(8.dp))
             Wordmark(94)
@@ -111,18 +113,18 @@ private fun Navigation(active: String, focus: FocusRequester, navigate: (String)
         navItems.forEach { (label, icon) ->
             val current = active == label
             val ink = if (current) colors.onPrimary else colors.onSurface
-            Row(Modifier.fillMaxWidth().heightIn(min = 49.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 40.dp else 49.dp)
                 .then(if (current) Modifier.focusRequester(focus) else Modifier)
                 .semantics { selected = current }.focusRing(tile, 2.dp).padding(4.dp).clip(tile)
                 .background(if (current) colors.primary else Color.Transparent)
-                .clickable { navigate(label) }.padding(horizontal = 12.dp, vertical = 9.dp),
+                .clickable { navigate(label) }.padding(horizontal = 12.dp, vertical = if (compact) 5.dp else 9.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                 Icon(icon, null, Modifier.size(21.dp), tint = ink)
                 Text(label, color = ink, fontWeight = FontWeight.Medium, fontSize = 15.sp)
             }
         }
         Spacer(Modifier.weight(1f))
-        Column(Modifier.padding(4.dp).fillMaxWidth().border(1.dp, line, tile).padding(12.dp)) {
+        Column(Modifier.padding(4.dp).fillMaxWidth().border(1.dp, line, tile).padding(if (compact) 7.dp else 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Storage, null, Modifier.size(19.dp))
                 Text("Storage", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)

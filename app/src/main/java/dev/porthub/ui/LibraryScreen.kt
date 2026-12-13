@@ -126,16 +126,16 @@ internal data class Shown(val row: LibRow, val installed: Boolean, val played: L
     val game get() = row.game
 }
 
-private enum class LibView(val label: String) {
+internal enum class LibView(val label: String) {
     GRID("Grid"), LIST("List"), COMPACT("Compact"), COVERS("Covers"), CAROUSEL("Carousel")
 }
 
-private enum class LibSort(val label: String) {
+internal enum class LibSort(val label: String) {
     SETUP("Easiest setup"), NAME("Name"), PLAYED("Last played"), ADDED("Recently added")
 }
 
 /** Kept outside the screen so tab, search, filters, scroll and focus survive opening a game and coming back. */
-private object LibraryFilters {
+internal object LibraryFilters {
     val onlyPorts = mutableStateOf(true)
     val onlyInstalled = mutableStateOf(false)
     val level = mutableStateOf<SetupLevel?>(null)
@@ -188,9 +188,9 @@ fun LibraryScreen(home: Boolean, setHome: (Boolean) -> Unit, onOpen: (String) ->
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     LibraryFilters.load(ctx)
+    var extra by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val owned by s.library.collectAsStateWithLifecycle()
-    val unowned by s.unowned.collectAsStateWithLifecycle()
-    // Games you don't own (greyed out) only while the filter is on; empty otherwise.
+    val unowned by (if (extra == "Discover") s.discover else s.unowned).collectAsStateWithLifecycle()
     val library = remember(owned, unowned) { if (unowned.isEmpty()) owned else owned + unowned }
     val loading by s.libraryLoading.collectAsStateWithLifecycle()
     val catalogPorts by s.catalog.ports.collectAsStateWithLifecycle()
@@ -253,8 +253,8 @@ fun LibraryScreen(home: Boolean, setHome: (Boolean) -> Unit, onOpen: (String) ->
         val present = library.filter { it.store == Store.BACKUP }.mapNotNull { it.meta["system"] }.toSet()
         Systems.all.map { it.code }.filter { it in present }
     }
-    val shown = remember(home, withState, storeFilter, systemFilter, onlyPorts, onlyInstalled, levelFilter, query, sort) {
-        if (home) return@remember emptyList<Shown>()
+    val shown = remember(home, extra, withState, storeFilter, systemFilter, onlyPorts, onlyInstalled, levelFilter, query, sort) {
+        if (home || extra != null) return@remember emptyList<Shown>()
         val setupOrder = compareBy<Shown> { it.row.level?.ordinal ?: Int.MAX_VALUE }
             .thenByDescending { it.row.recipes }.thenByDescending { it.row.ports }.thenBy { it.game.name.lowercase() }
         val filtered = withState
@@ -290,18 +290,20 @@ fun LibraryScreen(home: Boolean, setHome: (Boolean) -> Unit, onOpen: (String) ->
         scope.launch { LibraryFilters.carouselState.scrollToItem(0) }
         setHome(false)
     }
-    val selected = when {
+    val selected = extra ?: when {
         home -> "Home"
         onlyInstalled -> "Installed"
         storeFilter == Store.BACKUP -> "Consoles"
         else -> "Library"
     }
-    BackHandler(!home) {
-        setHome(true)
+    BackHandler(!home || extra != null) {
+        if (extra != null) extra = null else setHome(true)
     }
     HubLayout(rail, menu, selected, navFocus, ::menuAction, { menu = false }, { destination ->
         menu = false
+        if (destination != "Accounts") extra = null
         when (destination) {
+            "Settings", "Discover" -> extra = destination
             "Home" -> setHome(true)
             "Installed" -> browse(null, true)
             "Consoles" -> browse(Store.BACKUP, false)
@@ -309,7 +311,11 @@ fun LibraryScreen(home: Boolean, setHome: (Boolean) -> Unit, onOpen: (String) ->
             else -> browse(null, false)
         }
     }) {
-        if (home) {
+        if (extra == "Discover") {
+            DiscoverScreen(withState, rail, ::menuAction, onOpen)
+        } else if (extra == "Settings") {
+            SettingsScreen(rail, ::menuAction)
+        } else if (home) {
             HomeScreen(withState, loading, rail, ::menuAction, onOpen, { browse(it, false) }, onAccounts)
         } else {
             androidx.compose.runtime.key(destinationId) {
@@ -653,7 +659,7 @@ private fun TabLabel(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SearchField(value: String, onChange: (String) -> Unit, focus: FocusRequester, onClose: () -> Unit, modifier: Modifier) {
+internal fun SearchField(value: String, onChange: (String) -> Unit, focus: FocusRequester, onClose: () -> Unit, modifier: Modifier) {
     Row(
         modifier.height(38.dp).focusRing(RoundedCornerShape(19.dp), width = 2.dp)
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(19.dp)).padding(start = 12.dp),

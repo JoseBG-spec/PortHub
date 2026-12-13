@@ -16,6 +16,7 @@ import dev.porthub.store.LibraryGame
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
@@ -121,14 +122,21 @@ class Services(app: Application) {
         combine(_showUnowned, library) { on, lib -> if (on) unownedGames(lib) else emptyList() }
             .stateIn(appScope, SharingStarted.Eagerly, emptyList())
 
+    // Discover can browse the catalog independently of the Library preference.
+    val discover = library.map { unownedGames(it) }
+        .stateIn(appScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     private fun unownedGames(lib: List<LibraryGame>): List<LibraryGame> {
         val ownedIds = lib.mapNotNull { it.steamAppId }.toSet()
-        val ownedNames = lib.filter { !it.isPlaceholder }.map { it.name }
+        val ownedNames = lib.filter { !it.isPlaceholder }.map { Catalog.normalize(it.name) }.toSet()
         return recipes.all.filter { it.backup == null && it.steamAppIds.isNotEmpty() }
             .groupBy { it.steamAppIds.first() }
             .filter { (_, rs) ->
                 rs.none { r -> r.steamAppIds.any { it in ownedIds } } &&
-                    rs.none { r -> (listOfNotNull(r.game) + r.aliases).any { n -> ownedNames.any { Catalog.sameGame(it, n) } } }
+                    rs.none { r -> (listOfNotNull(r.game) + r.aliases).any { n ->
+                        val key = Catalog.normalize(n)
+                        ownedNames.any { Catalog.sameKey(it, key) }
+                    } }
             }
             .map { (appId, rs) ->
                 // Recipe names carry the port ("Broforce (BroforceAndroid)"); the plainest one names the game.

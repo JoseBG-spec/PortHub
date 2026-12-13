@@ -174,18 +174,27 @@ class Actions(private val ctx: Context) {
     // ------------------------------------------------------------------ one-tap
 
     /** Download → install (if needed) → copy → launch. */
-    fun setUp(game: LibraryGame, recipe: Recipe) {
+    fun setUp(game: LibraryGame, recipe: Recipe, refreshSteam: Boolean = false) {
         val key = setupKey(recipe)
         launchJob(key, "Setting up ${recipe.name}") {
             val firstHadesInstall = recipe.hadesAudio != null && !s.installer.isInstalled(HadesSetup.PACKAGE)
+            var localPlan: dev.porthub.ports.DataPlacer.Plan? = null
             if (recipe.hadesAudio != null) {
                 check(game.steamAppId == 1145360)
                 (recipe.unavailable ?: HadesSetup.incompatibility(ctx))?.let { error(it) }
+                s.jobs.update(key) { it.copy(message = "Looking for downloaded files") }
+                if (!refreshSteam && s.files.isDownloaded(game) &&
+                    s.files.downloadedBranch(game) == branchFor(recipe, game)) {
+                    val plan = s.placer.plan(s.files.dir(game), recipe.data)
+                    if (HadesSetup.canReuse(ctx, plan)) localPlan = plan
+                    else s.files.markStarted(game) // Force chunk checks instead of trusting Steam's install record.
+                }
             }
-            if (recipe.needsGameFiles) {
+            if (recipe.needsGameFiles && localPlan == null) {
                 val step1 = if (game.store == Store.BACKUP) "importing your backup" else "downloading from ${game.store.label}"
                 val steps = if (recipe.unity != null || recipe.embed != null) 2 else 3
-                s.jobs.update(key) { it.copy(message = "Step 1 of $steps: $step1") }
+                val message = if (recipe.hadesAudio != null) "Checking the Steam file list" else "Step 1 of $steps: $step1"
+                s.jobs.update(key) { it.copy(message = message) }
                 track(downloadKey(game), "Downloading ${game.name}") { doDownload(game, recipe, it) }
             }
             if (recipe.macos != null) {
@@ -199,17 +208,16 @@ class Actions(private val ctx: Context) {
                 s.jobs.update(key) { it.copy(message = "Step 2 of 2: building ${game.name} for Android") }
                 track(apkKey(recipe), "Building ${game.name}") { doUnityBuild(game, recipe, it) }
             } else if (recipe.hadesAudio != null) {
-                s.jobs.update(key) { it.copy(message = "Step 2 of 2: preparing Hades") }
+                s.jobs.update(key) { it.copy(message = "Preparing Hades", setupStep = 1) }
                 track(apkKey(recipe), "Preparing Hades") { k ->
                     val root = s.files.dir(game)
-                    val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        s.placer.plan(root, recipe.data)
-                    }
+                    val plan = localPlan ?: s.placer.plan(root, recipe.data)
                     val apk = HadesSetup.build(ctx, recipe, root, plan, s.embedBuilder) { p, m ->
                         s.jobs.update(k) { it.copy(progress = p, message = m) }
                     }
                     try {
                         s.jobs.update(k) { it.copy(progress = null, message = "Confirm installation in Android") }
+                        s.jobs.update(key) { it.copy(message = "Confirm installation in Android", setupStep = 2, cancellable = false) }
                         check(s.installer.install(apk) == HadesSetup.PACKAGE)
                     } finally {
                         apk.delete()
@@ -236,7 +244,7 @@ class Actions(private val ctx: Context) {
             }
             if (recipe.hadesAudio != null) {
                 if (firstHadesInstall) {
-                    s.jobs.update(key) { it.copy(message = "Checking Steam Cloud saves") }
+                    s.jobs.update(key) { it.copy(message = "Checking Steam Cloud saves", setupStep = 3) }
                     val saveStatus = try {
                         kotlinx.coroutines.withTimeoutOrNull(30_000) {
                             hadesSaves().fromSteam(s.cloudSaves, true) { msg -> s.jobs.update(key) { it.copy(message = msg) } }
@@ -246,7 +254,7 @@ class Actions(private val ctx: Context) {
                     } catch (_: Exception) { null } ?: "Cloud import unavailable. Retry from the cloud menu."
                     s.jobs.set(cloudKey(game), JobState("Hades saves", message = saveStatus, running = false))
                 }
-                s.jobs.update(key) { it.copy(message = "Return to PortHub to finish opening Hades") }
+                s.jobs.update(key) { it.copy(setupStep = 3, message = if (foreground.value) "Opening Hades" else "Return to PortHub to open Hades") }
                 foreground.first { it }
             }
             val launched = launchPort(recipe, game)
@@ -399,6 +407,7 @@ class Actions(private val ctx: Context) {
         return when (game.store) {
             Store.STEAM -> {
                 val branch = branchFor(recipe, game)
+                if (recipe.hadesAudio != null) HadesSetup.invalidate(ctx)
                 s.steamDownloads.download(
                     game.steamAppId!!, dir, recipe.steam.os, branch, recipe.steam.osArch, recipe.steam.depots,
                     files = recipe.steam.files,

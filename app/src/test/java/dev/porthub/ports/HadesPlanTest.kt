@@ -38,7 +38,14 @@ class HadesPlanTest {
         val plan = DataPlacer.planFiles(source, recipe.data)
         assertEquals(expected.toSet(), plan.files.map { it.second }.toSet())
         assertTrue(plan.missing.isEmpty())
+        val key = HadesSetup.inventoryKey(plan)
+        assertNotNull(key)
+        assertEquals(key, HadesSetup.inventoryKey(plan.copy(files = plan.files.reversed())))
+        File(source, engine).appendText("new bytes")
+        assertNotEquals(key, HadesSetup.inventoryKey(plan))
         assertTrue(File(source, engine).delete())
+        assertNull(HadesSetup.inventoryKey(plan))
+        assertNull(HadesSetup.inventoryKey(DataPlacer.planFiles(source, recipe.data)))
         assertEquals(listOf(engine), DataPlacer.planFiles(source, recipe.data).missing)
     }
 
@@ -66,7 +73,7 @@ class HadesPlanTest {
             assertTrue(name in paths)
             reads++
             source.inputStream()
-        }, { _, _ -> })
+        }, { _, _, _, _ -> })
         install(first)
         install(first)
         assertEquals(2, reads)
@@ -93,8 +100,16 @@ class HadesPlanTest {
             val target = tmp.newFolder().canonicalFile
             val files = plan.files.associate { it.second to it.first }
             var copied = 0
+            var processed = 0L
             GameFiles.importAll(target, index.toByteArray().inputStream(), { files.getValue(it).inputStream() },
-                { n, _ -> copied = n })
+                { n, count, bytes, total ->
+                    assertEquals(plan.files.size, count)
+                    assertEquals(plan.totalBytes, total)
+                    assertTrue(bytes in processed..total)
+                    processed = bytes
+                    copied = n
+                })
+            assertEquals(plan.totalBytes, processed)
             assertEquals(plan.files.size, copied)
             assertEquals(plan.totalBytes, target.walk().filter { it.isFile }.sumOf { it.length() })
         }

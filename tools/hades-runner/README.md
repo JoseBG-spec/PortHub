@@ -69,13 +69,19 @@ python package_probe.py build/probe --assets "$HADES_ASSETS"
 
 The resulting PortHub debug build offers Set up for Steam app 1145360 on arm64 Android 12 or later. PortHub downloads the selected files, obtains the pinned Android FMOD libraries, and signs a small runner APK with an inventory of SHA-256 digests. Android may prompt to confirm installation. PortHub grants read access to the Hades download while the runner copies and verifies it. Keep space for both the download and private copy (about 8 GiB total plus overhead). The player never needs to pick a folder or configure Box64. A failed import can retry from PortHub and skips verified files. Saves live in the runner's private Users directory. Uninstalling the runner deletes those saves.
 
+## Reinstalling and updating
+
+**Reinstall** uses the completed download for the current Steam branch. PortHub checks the required files and reuses a private digest list when the paths, lengths and modification times match. The runner verifies files against that signed list before launching. Missing required files or a changed inventory trigger a Steam check. **Update from Steam** explicitly checks the current Steam release and rebuilds the inventory. A Steam update can take longer when Steam is slow to return the depot list.
+
+PortHub shows the active step separately from the progress of the current operation. After Android confirms installation, the runner shows progress by bytes verified and the number of files completed. The two figures can differ because the files vary in size.
+
 ## Two-app test and release blockers
 
 On a Retroid Pocket 5 with Android 13, a separate trial build used the normal PortHub library and a live Steam account. After Steam sign-in, selecting Hades and tapping **Set up** opened Android's install permission screen. Allowing installs and returning to PortHub started the download automatically. Steam delivered 2,960 game files (4,256,141,668 bytes). PortHub fetched FMOD, built and signed the runner, and displayed Android's **Install** confirmation.
 
 After confirmation, the runner imported the files automatically and opened the game. The host used internal storage because its external files directory was unavailable. All-files access remained off. The player could start a new game, move and attack. **Play** reopened Hades after a cold restart without repeating setup.
 
-After the first door, the pause menu confirmed an autosave in Tartarus. **Set up again** verified the Steam download and updated the runner. Slot one resumed in the same chamber.
+After the first door, the pause menu confirmed an autosave in Tartarus. Reinstalling the runner preserved the save. Slot one resumed in the same chamber.
 
 The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, Android versions and the external storage path before release.
 

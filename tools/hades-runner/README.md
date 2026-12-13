@@ -75,9 +75,19 @@ On a Retroid Pocket 5 with Android 13, a separate trial build used the normal Po
 
 After confirmation, the runner imported the files automatically and opened the game. The host used internal storage because its external files directory was unavailable. All-files access remained off. The player could start a new game, move and attack. **Play** reopened Hades after a cold restart without repeating setup.
 
-After the first door, the pause menu confirmed an autosave in Tartarus. **Set up again** verified the Steam download and updated the runner. Slot one resumed in the same chamber. Steam Cloud import into Hades is unsupported. **Keep a copy in PortHub** targets shared storage outside the runner and does not populate its save slots.
+After the first door, the pause menu confirmed an autosave in Tartarus. **Set up again** verified the Steam download and updated the runner. Slot one resumed in the same chamber.
 
 The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, Android versions and the external storage path before release.
+
+## Saves
+
+On first installation PortHub checks Steam Cloud for Profile1.sav through Profile4.sav. It verifies each download against Steam's byte count and SHA-1 before passing read-only files to the signed runner. It skips automatic import if a local slot already exists. Cloud unavailability does not block play. Setup updates keep local progress. There is no upload or continuous sync.
+
+Quit Hades from its title screen before using the cloud menu on its PortHub page. **Export to PortHub Saves** creates timestamped .sav files in Android Files under **PortHub Saves**. **Import from Steam Cloud** replaces matching slots after confirmation. **Restore a .sav file** uses the Android document picker and the slot number in the filename. Both operations back up replaced profiles to **PortHub Saves** first. A failed backup stops the replacement. Local settings, temporary files and controls stay on the device.
+
+The Files location is a read-only view of snapshots stored by PortHub. It works without all-files access even on the Retroid's adopted storage, where MediaStore could not write to Downloads. Export before uninstalling Hades. Copy snapshots elsewhere before uninstalling PortHub or clearing its data.
+
+The Retroid test loaded a live Steam Cloud profile into the House of Hades. With the game paused in the background, export was blocked. After quitting, manual import and restore each produced a backup matching the prior export by SHA-256. Restoring from the Android picker loaded the same progress. Uninstalling Hades left the snapshots intact.
 
 ## Dialogue regression
 

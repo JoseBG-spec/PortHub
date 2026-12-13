@@ -29,7 +29,7 @@ import java.util.zip.ZipInputStream
  */
 class SteamCloudSaves(private val steam: SteamManager) {
     /** [path]: with its root token, for placing it; [name]: as Steam stores it, for downloading it. */
-    data class CloudFile(val path: String, val name: String, val size: Int, val timestamp: Long)
+    data class CloudFile(val path: String, val name: String, val size: Int, val timestamp: Long, val sha: ByteArray)
 
     data class Result(val copied: Int, val skipped: Int, val failed: Int, val backedUp: Int, val folder: File, val backup: File?)
 
@@ -44,7 +44,7 @@ class SteamCloudSaves(private val steam: SteamManager) {
         // Steam also lists files that were deleted or forgotten in the cloud; only persisted ones can be downloaded.
         return changes.files.filter { it.persistState == ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted }.map { f ->
             val prefix = prefixes.getOrNull(f.pathPrefixIndex).orEmpty()
-            CloudFile(path = prefix + f.filename, name = f.filename, size = f.rawFileSize, timestamp = f.timestamp.time / 1000)
+            CloudFile(path = prefix + f.filename, name = f.filename, size = f.rawFileSize, timestamp = f.timestamp.time / 1000, sha = f.shaFile)
         }
     }
 
@@ -88,7 +88,7 @@ class SteamCloudSaves(private val steam: SteamManager) {
         Result(copied, skipped, failed, backedUp, root, backup.takeIf { backedUp > 0 })
     }
 
-    private suspend fun download(appId: Int, file: CloudFile, dest: File) {
+    internal suspend fun download(appId: Int, file: CloudFile, dest: File) {
         val r = runCatching { cloud.clientFileDownload(appId, file.path, ESteamRealm.SteamGlobal).await() }
             .recoverCatching { if (file.path != file.name) cloud.clientFileDownload(appId, file.name, ESteamRealm.SteamGlobal).await() else throw it }
             .getOrElse { throw IOException("Steam Cloud download of ${file.path}: ${it.message ?: it}", it) }

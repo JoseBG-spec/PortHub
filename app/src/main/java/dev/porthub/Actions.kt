@@ -10,6 +10,7 @@ import dev.porthub.ports.CatalogPort
 import dev.porthub.ports.DataSpec
 import dev.porthub.ports.Recipe
 import dev.porthub.ports.HadesSetup
+import dev.porthub.ports.HadesSaves
 import dev.porthub.store.LibraryGame
 import dev.porthub.store.Store
 import dev.porthub.steam.rootMessage
@@ -60,6 +61,29 @@ class Actions(private val ctx: Context) {
     fun homeKey(recipe: Recipe) = "home:${recipe.id}"
     fun isoKey(recipe: Recipe) = "iso:${recipe.id}"
     fun cloudKey(game: LibraryGame) = "cloud:${game.key}"
+
+    enum class SaveAction { IMPORT, EXPORT, RESTORE }
+
+    private fun hadesSaves() = HadesSaves(ctx, s.unityBuilder.signingCertificate())
+
+    fun transferHades(game: LibraryGame, action: SaveAction) {
+        require(game.steamAppId == 1145360)
+        val key = cloudKey(game)
+        launchJob(key, "Hades saves") {
+            if (action == SaveAction.EXPORT) return@launchJob hadesSaves().export()
+            val restore = action == SaveAction.RESTORE
+            val uri = if (restore) pickFile() ?: return@launchJob "Restore cancelled" else null
+            val answer = CompletableDeferred<Boolean>()
+            _confirmRequest.value = ConfirmRequest(
+                if (restore) "Restore this Hades save?" else "Import Hades saves from Steam Cloud?",
+                "Matching slots will be replaced. A backup goes to Files → PortHub Saves first. Steam Cloud stays unchanged.",
+                if (restore) "Restore" else "Import", result = answer
+            )
+            if (!answer.await()) return@launchJob "Cancelled"
+            if (uri != null) hadesSaves().restore(uri)
+            else hadesSaves().fromSteam(s.cloudSaves, false) { msg -> s.jobs.update(key) { it.copy(message = msg) } }
+        }
+    }
 
     /**
      * Downloads the game's Steam Cloud saves (never uploads): into [recipe]'s save folder when it maps them
@@ -153,6 +177,7 @@ class Actions(private val ctx: Context) {
     fun setUp(game: LibraryGame, recipe: Recipe) {
         val key = setupKey(recipe)
         launchJob(key, "Setting up ${recipe.name}") {
+            val firstHadesInstall = recipe.hadesAudio != null && !s.installer.isInstalled(HadesSetup.PACKAGE)
             if (recipe.hadesAudio != null) {
                 check(game.steamAppId == 1145360)
                 (recipe.unavailable ?: HadesSetup.incompatibility(ctx))?.let { error(it) }
@@ -210,12 +235,24 @@ class Actions(private val ctx: Context) {
                 runCatching { track(homeKey(recipe), "Adding ${game.name} to the home screen") { doHomeApp(game, recipe, it) } }
             }
             if (recipe.hadesAudio != null) {
+                if (firstHadesInstall) {
+                    s.jobs.update(key) { it.copy(message = "Checking Steam Cloud saves") }
+                    val saveStatus = try {
+                        kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                            hadesSaves().fromSteam(s.cloudSaves, true) { msg -> s.jobs.update(key) { it.copy(message = msg) } }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) { null } ?: "Cloud import unavailable. Retry from the cloud menu."
+                    s.jobs.set(cloudKey(game), JobState("Hades saves", message = saveStatus, running = false))
+                }
                 s.jobs.update(key) { it.copy(message = "Return to PortHub to finish opening Hades") }
                 foreground.first { it }
             }
             val launched = launchPort(recipe, game)
             if (recipe.hadesAudio != null) check(launched) { "Could not launch the signed Hades runner" }
             "Ready" + when {
+                recipe.hadesAudio != null -> ""
                 recipe.embed != null -> " — the port imports the game the first time it opens"
                 recipe.data.mode == "stage" -> " — now follow the steps under \"Finish in the port\""
                 recipe.data.mode == "source" -> " — pick ${game.meta["path"]} when the port asks for your game"

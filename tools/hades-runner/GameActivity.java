@@ -32,6 +32,8 @@ public final class GameActivity extends NativeActivity {
         return surface;
     }
     @Override protected void onCreate(Bundle state) {
+        // The native engine remains alive across Activity recreation and Home.
+        synchronized (SaveProvider.class) { SaveProvider.gameStarted = true; }
         File dir = getFilesDir();
         try (InputStream stub = getAssets().open("stub-x64")) {
             File runtime = new File(dir, "stub-x64");

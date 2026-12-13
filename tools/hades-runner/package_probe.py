@@ -34,6 +34,7 @@ classes = out / "classes"
 classes.mkdir(exist_ok=True)
 execute("javac", "--release", "11", "-encoding", "UTF-8", "-classpath", android, "-d", classes,
         src / "GameActivity.java", src / "SetupActivity.java", src / "installer/GameFiles.java",
+        src / "SaveProvider.java", src / "installer/SaveFiles.java",
         *(src.parent / "unity-runner/template/java/org/fmod").glob("*.java"))
 execute("java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8", "--lib", android,
         "--min-api", "30", "--output", out, *classes.rglob("*.class"))

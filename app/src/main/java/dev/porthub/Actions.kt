@@ -403,15 +403,18 @@ class Actions(private val ctx: Context) {
         // Read before markStarted clears it: a finished download of the same branch keeps Steam's install record.
         val completed = s.files.isDownloaded(game)
         val completedBranch = s.files.downloadedBranch(game)
-        s.files.markStarted(game)
+        if (game.store != Store.STEAM) s.files.markStarted(game)
         return when (game.store) {
             Store.STEAM -> {
                 val branch = branchFor(recipe, game)
-                if (recipe.hadesAudio != null) HadesSetup.invalidate(ctx)
                 s.steamDownloads.download(
                     game.steamAppId!!, dir, recipe.steam.os, branch, recipe.steam.osArch, recipe.steam.depots,
                     files = recipe.steam.files,
                     previousRunCompleted = completed && completedBranch == branch, onProgress = progress,
+                    onReady = {
+                        s.files.markStarted(game)
+                        if (recipe.hadesAudio != null) HadesSetup.invalidate(ctx)
+                    },
                 )
                 s.files.markDone(game, branch)
                 "Downloaded and verified (branch: $branch)"

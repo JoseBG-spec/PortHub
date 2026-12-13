@@ -133,8 +133,17 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     /** Last error JavaSteam's DepotDownloader logged; surfaced when a download stalls. */
     @Volatile var lastDownloadError: String? = null
 
-    @Volatile var licenses: List<License> = emptyList()
-        private set
+    @Volatile private var licenses: List<License> = emptyList()
+
+    /** Cached library entries are visible before this connection receives its license list. */
+    internal suspend fun awaitDownloadReady(status: (String) -> Unit): List<License> =
+        waitForSteamDownload(status) {
+            val state = _state.value
+            check(state !is SteamState.Failed) { "Steam sign-in failed. Sign in again in Accounts." }
+            check(wantOnline || hasSavedLogin) { "Sign in to Steam in Accounts to download games." }
+            if (!client.isConnected && wantOnline && pending == null) reconnect()
+            if (!client.isConnected || !loggedOn) null else licenses
+        }
 
     private sealed interface Pending {
         data object Resume : Pending
@@ -200,10 +209,12 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         callbacks.subscribe(DisconnectedCallback::class.java) { onDisconnected(it) }
         callbacks.subscribe(LoggedOnCallback::class.java) { onLoggedOn(it) }
         callbacks.subscribe(LoggedOffCallback::class.java) { cb ->
+            loggedOn = false
+            licenses = emptyList()
             Log.i(TAG, "Logged off: ${cb.result}")
         }
         callbacks.subscribe(LicenseListCallback::class.java) { cb ->
-            if (cb.result == EResult.OK) {
+            if (wantOnline && cb.result == EResult.OK) {
                 licenses = cb.licenseList
                 scope.launch { refreshLibrary() }
             }
@@ -256,6 +267,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun begin(p: Pending) {
+        licenses = emptyList()
         pending = p
         wantOnline = true
         _state.value = SteamState.Connecting
@@ -363,6 +375,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     private fun onDisconnected(cb: DisconnectedCallback) {
         Log.i(TAG, "disconnected, userInitiated=${cb.isUserInitiated}")
         loggedOn = false
+        licenses = emptyList()
         if (!cb.isUserInitiated && wantOnline) {
             // An auth session dies with its connection; a fresh one starts on reconnect.
             if (pending is Pending.Qr || pending is Pending.Password) authJob?.cancel()
@@ -697,3 +710,23 @@ fun OwnedGame.toLibraryGame() = dev.porthub.store.LibraryGame(
     imageUrl = headerUrl,
     meta = mapOf("branches" to branches.joinToString(",")),
 )
+
+/** Null means connecting, an empty list means signed in and still syncing. */
+internal suspend fun <T> waitForSteamDownload(
+    status: (String) -> Unit,
+    timeoutMs: Long = 90_000,
+    snapshot: () -> List<T>?,
+): List<T> {
+    var previous: String? = null
+    return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+        var ready = snapshot()
+        while (ready.isNullOrEmpty()) {
+            val message = if (ready == null) "Connecting to Steam…" else "Waiting for Steam game licenses…"
+            if (message != previous) status(message)
+            previous = message
+            delay(250)
+            ready = snapshot()
+        }
+        ready
+    } ?: error("Steam did not finish syncing game licenses. Check your connection and Steam account.")
+}

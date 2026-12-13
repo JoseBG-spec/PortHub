@@ -29,10 +29,12 @@ class SteamDownloads(private val steam: SteamManager) {
         /** Glob patterns (relative to the game folder) of the only files to download; empty: everything. */
         files: List<String> = emptyList(),
         previousRunCompleted: Boolean = false,
+        onReady: () -> Unit,
         onProgress: (Float, String) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        check(steam.licenses.isNotEmpty()) { "Not signed in to Steam (no licenses yet)" }
-        steam.awaitOnline()
+        val firstLicenses = steam.awaitDownloadReady { onProgress(0f, it) }
+        onProgress(0f, "Checking Steam game files…")
+        onReady()
         dir.mkdirs()
         // DepotDownloader 1.8.0 pre-allocates files and can record a depot as installed before its
         // chunks land, so an interrupted run leaves zero-filled files that later runs trust (its
@@ -119,13 +121,14 @@ class SteamDownloads(private val steam: SteamManager) {
         // Steam sometimes answers the first app-info request without the depot list, and
         // DepotDownloader then reports that it found no depots; asking again moments later works.
         for (attempt in 1..DEPOT_LIST_ATTEMPTS) {
+        val licenses = if (attempt == 1) firstLicenses else steam.awaitDownloadReady { onProgress(0f, it) }
         failure = null
         val wake = CompletableDeferred<Unit>()
         val listener = listener(wake)
         lastProgress.set(android.os.SystemClock.elapsedRealtime())
         DepotDownloader(
             steamClient = steam.client,
-            licenses = steam.licenses,
+            licenses = licenses,
             // debug = true routes DepotDownloader's internal errors to logcat; without it a failed
             // chunk is swallowed silently.
             debug = true,
@@ -155,8 +158,8 @@ class SteamDownloads(private val steam: SteamManager) {
             if (failure == null) {
                 try {
                     completion.await()
-                } catch (e: java.util.concurrent.CancellationException) {
-                    if (!e.isSteamTimeout()) throw e
+                } catch (e: Exception) {
+                    if (e is java.util.concurrent.CancellationException && !e.isSteamTimeout()) throw e
                     failure = e
                 }
             }
@@ -179,7 +182,6 @@ class SteamDownloads(private val steam: SteamManager) {
             Log.w(TAG, "Steam request timed out on attempt $attempt, trying again", failure)
             onProgress(0f, "Steam didn't answer in time, trying again…")
             delay(3_000L * attempt)
-            runCatching { steam.awaitOnline(60_000) }
             continue
         }
         break
@@ -217,7 +219,7 @@ class SteamDownloads(private val steam: SteamManager) {
     companion object {
         private const val TAG = "SteamDownloads"
         // The first five requests returned no depots during a cold Hades library refresh.
-        private const val DEPOT_LIST_ATTEMPTS = 6
+        private const val DEPOT_LIST_ATTEMPTS = 10
         private const val TIMEOUT_ATTEMPTS = 3
         private const val STALL_MS = 120_000L
 
@@ -230,7 +232,7 @@ class SteamDownloads(private val steam: SteamManager) {
             if (started || attempt !in 1 until DEPOT_LIST_ATTEMPTS || message == null) return null
             val missing = message.startsWith("Couldn't find any depots") ||
                 (message.startsWith("Depot ") && message.contains(" not listed for app "))
-            return if (missing) minOf(3 * attempt, 9) else null
+            return if (missing) minOf(2 * attempt, 10) else null
         }
     }
 }

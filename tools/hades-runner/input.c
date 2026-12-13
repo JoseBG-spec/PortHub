@@ -7,6 +7,35 @@
 #include <math.h>
 
 static u32 buttons, hat;
+// The SDL event loop can drain both down and up before the game samples
+// the controller. Cover two presentations for the fixed-rate update loop.
+static u32 pending;
+static u32 previous;
+void input_frame(void)
+{
+    u32 state = __atomic_fetch_and(&pending, 0xffff, __ATOMIC_ACQ_REL);
+    u32 extra = __atomic_exchange_n(&previous, state >> 16, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&m0_pad.buttons, (state & 0xffff) | (state >> 16) | extra, __ATOMIC_RELEASE);
+}
+static int16_t analog[2];
+static unsigned digital[2];
+static void trigger(int i)
+{
+    __atomic_store_n(&m0_pad.axis[4 + i], digital[i] ? 32767 : analog[i], __ATOMIC_RELAXED);
+}
+void input_focus(ANativeActivity *app, int focused)
+{
+    (void)app;
+    if (focused) return;
+    buttons = hat = 0;
+    __atomic_store_n(&pending, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&previous, 0, __ATOMIC_RELEASE);
+    memset(analog, 0, sizeof analog);
+    memset(digital, 0, sizeof digital);
+    for (int i = 0; i < 6; ++i) __atomic_store_n(&m0_pad.axis[i], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&m0_pad.buttons, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&m0_pad.latched, 0, __ATOMIC_RELAXED);
+}
 static int key(int k)
 {
     switch (k) {
@@ -33,15 +62,15 @@ static int handle(AInputEvent *e)
         int code = AKeyEvent_getKeyCode(e);
         int down = AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN;
         if (code == AKEYCODE_BUTTON_L2 || code == AKEYCODE_BUTTON_R2) {
-            int i = code == AKEYCODE_BUTTON_L2 ? 4 : 5;
-            __atomic_store_n(&m0_pad.axis[i], down ? 32767 : 0, __ATOMIC_RELAXED);
+            int i = code == AKEYCODE_BUTTON_R2;
+            digital[i] = down;
+            trigger(i);
             return 1;
         }
         int bit = key(code);
         if (bit < 0) return 0;
         if (down) buttons |= 1u << bit;
         else buttons &= ~(1u << bit);
-        fprintf(stderr, "[hades] pad %d %s\n", bit, down ? "down" : "up");
     } else if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_MOTION &&
                (AInputEvent_getSource(e) & AINPUT_SOURCE_CLASS_JOYSTICK)) {
         static const int axes[] = {AMOTION_EVENT_AXIS_X, AMOTION_EVENT_AXIS_Y,
@@ -50,14 +79,25 @@ static int handle(AInputEvent *e)
         for (int i = 0; i < 6; ++i) {
             float v = AMotionEvent_getAxisValue(e, axes[i], 0);
             v = fmaxf(i < 4 ? -1.f : 0.f, fminf(1.f, v));
-            __atomic_store_n(&m0_pad.axis[i], (int16_t)(v * 32767), __ATOMIC_RELAXED);
+            if (i < 4) {
+                __atomic_store_n(&m0_pad.axis[i], (int16_t)(v * 32767), __ATOMIC_RELAXED);
+            } else {
+                int fallback = i == 4 ? AMOTION_EVENT_AXIS_BRAKE : AMOTION_EVENT_AXIS_GAS;
+                v = fmaxf(v, fminf(1.f, AMotionEvent_getAxisValue(e, fallback, 0)));
+                analog[i - 4] = (int16_t)(v * 32767);
+                trigger(i - 4);
+            }
         }
         float x = AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_HAT_X, 0);
         float y = AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_HAT_Y, 0);
         hat = (x < -.5f) << 13 | (x > .5f) << 14 | (y < -.5f) << 11 | (y > .5f) << 12;
     } else return 0;
-    __atomic_store_n(&m0_pad.buttons, buttons | hat, __ATOMIC_RELAXED);
-    __atomic_or_fetch(&m0_pad.latched, buttons | hat, __ATOMIC_RELAXED);
+    u32 next = buttons | hat;
+    u32 old = __atomic_load_n(&pending, __ATOMIC_RELAXED);
+    u32 state;
+    do {
+        state = (old & 0xffff0000u) | ((next & ~old) << 16) | next;
+    } while (!__atomic_compare_exchange_n(&pending, &old, state, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
     return 1;
 }
 
@@ -82,6 +122,7 @@ void detach_input(ANativeActivity *app, AInputQueue *queue)
 {
     (void)app;
     AInputQueue_detachLooper(queue);
+    input_focus(app, 0);
     __atomic_store_n(&m0_pad.connected, 0, __ATOMIC_RELAXED);
 }
 

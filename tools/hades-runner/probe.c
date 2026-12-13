@@ -6,6 +6,7 @@
 extern bx_import_t hades_crt[], hades_math[], hades_platform[], hades_jump[], hades_launch[];
 extern bx_import_t hades_extra[], hades_kernel[], hades_display[], hades_stdio[], video_imports[];
 int video_attach(void);
+void *audio_import(const char *, const char *);
 void *sdl_impl(const char *name);
 int test_vulkan(void);
 int launch(pe_image_t *img);
@@ -26,6 +27,7 @@ bx_import_t *__wrap_shim_lookup(const char *dll, const char *name)
     bx_import_t *im = calloc(1, sizeof *im);
     if (!im) abort();
     if (!strcasecmp(dll, "SDL2.dll")) im->fn = sdl_impl(name);
+    else im->fn = audio_import(dll, name);
     im->dll = strdup(dll);
     im->name = strdup(name);
     return im;

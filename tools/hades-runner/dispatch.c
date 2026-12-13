@@ -4,6 +4,19 @@
 #include "shim.h"
 #include "wsi.h"
 #include <unistd.h>
+#include <pthread.h>
+#include <time.h>
+
+static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t frame_ready = PTHREAD_COND_INITIALIZER;
+static int paused;
+void render_pause(int pause)
+{
+    pthread_mutex_lock(&frame_lock);
+    paused = pause;
+    if (!pause) pthread_cond_signal(&frame_ready);
+    pthread_mutex_unlock(&frame_lock);
+}
 
 static void missing(void *emu, void *data)
 {
@@ -15,6 +28,64 @@ static void *resolve(const char *name);
 static void *instance_proc(VkInstance instance, const char *name);
 static void *device_proc(VkDevice device, const char *name);
 
+// Hades supplies no cache during shader warmup. Keep one in the private
+// Android files directory and discard it on GPU or driver changes.
+static VkPipelineCache warm_cache;
+static VkDevice warm_device;
+static char cache_path[96];
+enum { CACHE_LIMIT = 64 << 20 };
+static void open_cache(VkDevice device, const VkPhysicalDeviceProperties *gpu)
+{
+    snprintf(cache_path, sizeof cache_path, "pipelines-%x-%x-%x.bin",
+             gpu->vendorID, gpu->deviceID, gpu->driverVersion);
+    VkPipelineCacheCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    FILE *file = fopen(cache_path, "rb");
+    void *data = NULL;
+    if (file) {
+        long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+        rewind(file);
+        if (size >= 32 && size <= CACHE_LIMIT && (data = malloc(size)) &&
+            fread(data, 1, size, file) == (size_t)size &&
+            !memcmp((char *)data + 16, gpu->pipelineCacheUUID, VK_UUID_SIZE)) {
+            ci.initialDataSize = size;
+            ci.pInitialData = data;
+        }
+        fclose(file);
+    }
+    if (vkCreatePipelineCache(device, &ci, NULL, &warm_cache) == VK_SUCCESS) {
+        warm_device = device;
+        fprintf(stderr, "[hades] reused %zu pipeline bytes\n", ci.initialDataSize);
+    } else warm_cache = VK_NULL_HANDLE;
+    free(data);
+}
+static void save_cache(void)
+{
+    size_t n = 0;
+    if (!warm_cache || vkGetPipelineCacheData(warm_device, warm_cache, &n, NULL) ||
+        n <= 32 || n > CACHE_LIMIT) return;
+    void *data = malloc(n);
+    if (!data) return;
+    if (vkGetPipelineCacheData(warm_device, warm_cache, &n, data) == VK_SUCCESS) {
+        FILE *f = fopen("pipelines.tmp", "wb");
+        if (f) {
+            int ok = fwrite(data, 1, n, f) == n;
+            if (!fclose(f) && ok) rename("pipelines.tmp", cache_path);
+            else unlink("pipelines.tmp");
+        }
+    }
+    free(data);
+}
+static void drop_device(VkDevice d, const void *guest)
+{
+    (void)guest;
+    if (d == warm_device) {
+        vkDestroyPipelineCache(d, warm_cache, NULL);
+        warm_device = VK_NULL_HANDLE;
+        warm_cache = VK_NULL_HANDLE;
+    }
+    vkDestroyDevice(d, NULL);
+}
+
 static VkResult create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info,
                               const VkAllocationCallbacks *guest, VkDevice *out)
 {
@@ -22,6 +93,7 @@ static VkResult create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *in
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(gpu, &props);
     VkResult r = vkCreateDevice(gpu, info, NULL, out);
+    if (r == VK_SUCCESS && !warm_device) open_cache(*out, &props);
     fprintf(stderr, "[hades] engine vkCreateDevice on %s returned %d\n", props.deviceName, r);
     return r;
 }
@@ -140,6 +212,7 @@ static VkResult pipelines(VkDevice d, VkPipelineCache cache, u32 n,
                           const VkGraphicsPipelineCreateInfo *infos, const void *a, VkPipeline *out)
 {
     (void)a;
+    if (!cache && d == warm_device) cache = warm_cache;
     return vkCreateGraphicsPipelines(d, cache, n, infos, NULL, out);
 }
 // A landscape SurfaceView on a portrait-native display can remain
@@ -147,6 +220,9 @@ static VkResult pipelines(VkDevice d, VkPipelineCache cache, u32 n,
 static VkResult acquire(VkDevice d, VkSwapchainKHR swap, u64 delay,
                         VkSemaphore semaphore, VkFence fence, u32 *index)
 {
+    pthread_mutex_lock(&frame_lock);
+    while (paused) pthread_cond_wait(&frame_ready, &frame_lock);
+    pthread_mutex_unlock(&frame_lock);
     VkResult r = vkAcquireNextImageKHR(d, swap, delay, semaphore, fence, index);
     return r == VK_SUBOPTIMAL_KHR ? VK_SUCCESS : r;
 }
@@ -156,10 +232,21 @@ static void draw(VkCommandBuffer c, u32 n, u32 instances, u32 first, int offset,
     __atomic_add_fetch(&draws, 1, __ATOMIC_RELAXED);
     vkCmdDrawIndexed(c, n, instances, first, offset, first_instance);
 }
+void input_frame(void);
 static VkResult present(VkQueue q, const VkPresentInfoKHR *info)
 {
     static unsigned frames;
+    static struct timespec start;
     VkResult r = vkQueuePresentKHR(q, info);
+    input_frame();
+    if (frames == 0) save_cache();
+    if (frames % 300 == 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double seconds = (now.tv_sec - start.tv_sec) + (now.tv_nsec - start.tv_nsec) / 1e9;
+        if (frames && seconds > 0) fprintf(stderr, "[hades] 300 frames at %.1f fps\n", 300 / seconds);
+        start = now;
+    }
     if (++frames <= 3 || !(frames % 300))
         fprintf(stderr, "[hades] presentation %u returned %d, %u indexed draws\n", frames, r,
                 __atomic_load_n(&draws, __ATOMIC_RELAXED));
@@ -203,6 +290,7 @@ static struct { bx_import_t im; void *bridge; } commands[] = {
     DIRECT(vkGetPhysicalDeviceQueueFamilyProperties2),
     DIRECT(vkGetPhysicalDeviceSparseImageFormatProperties2),
     ENTRY(vkCreateDevice, create_device),
+    ENTRY(vkDestroyDevice, drop_device),
 #define PAIR(type) ENTRY(vkCreate##type, make_##type), ENTRY(vkDestroy##type, drop_##type),
     OBJECTS(PAIR)
     ENTRY(vkCreateImageView, make_view), ENTRY(vkDestroyImageView, drop_view),

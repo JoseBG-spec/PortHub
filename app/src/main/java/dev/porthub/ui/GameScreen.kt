@@ -710,7 +710,7 @@ private fun missingPermissionIntent(ctx: Context, recipe: Recipe): Intent? {
     if (!s.installer.isInstalled(s.installer.knownPackage(recipe)) && !s.installer.canInstall()) {
         return Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
     }
-    val writesShared = recipe.needsGameFiles && recipe.data.mode != "saf"
+    val writesShared = recipe.needsGameFiles && recipe.data.mode !in listOf("saf", "private")
     if (writesShared && !s.placer.hasAllFilesAccess()) {
         return Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
     }
@@ -989,7 +989,15 @@ private fun RecipeCard(
                 },
                 onClick = { actions.downloadGame(game, recipe) },
             )
-            if (recipe.unity != null || recipe.macos != null) Step(
+            if (recipe.hadesAudio != null) Step(
+                done = installed,
+                title = "2. Prepare Hades",
+                detail = "Install the Android runner and load the Steam files automatically",
+                job = apkJob,
+                button = "Set up",
+                enabled = s.installer.canInstall(),
+                onClick = { actions.setUp(game, recipe) },
+            ) else if (recipe.unity != null || recipe.macos != null) Step(
                 // Unity and macOS games: PortHub builds the game's own app here.
                 done = installed,
                 title = "2. Build the game for Android",
@@ -1013,7 +1021,7 @@ private fun RecipeCard(
                 enabled = !gone && s.installer.canInstall(),
                 onClick = { actions.installApk(recipe) },
             )
-            if (recipe.unity == null && recipe.macos == null && recipe.needsGameFiles && recipe.data.mode != "source" && !(game.isPlaceholder && input?.noPick == true)) Step(
+            if (recipe.hadesAudio == null && recipe.unity == null && recipe.macos == null && recipe.needsGameFiles && recipe.data.mode != "source" && !(game.isPlaceholder && input?.noPick == true)) Step(
                 done = placed,
                 title = "3. Put the game files in place",
                 detail = "To ${s.placer.destinationLabel(recipe.data)}",

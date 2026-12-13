@@ -26,7 +26,7 @@ if(ANDROID AND BOX64)
         message(FATAL_ERROR "Build Box64 for Android arm64 first")
     endif()
     add_library(probe_core OBJECT probe.c video.c input.c ../macos-runner/src/sdl.c stdio_win.c dispatch.c present.c display.c
-        launch.c crt.c math_win.c platform.c
+        launch.c crt.c math_win.c platform.c audio.c
         ${SRC}/embed.c ${SRC}/peload.c ${SRC}/shim_core.c
         ${SRC}/shim_misc.c ${SRC}/shim_extra.c diagnostics.c)
     target_include_directories(probe_core PRIVATE ${SRC})

@@ -1,18 +1,20 @@
 # Hades I on Android
 
-The developer APK reached the opening room in Tartarus on an arm64 Retroid Pocket 5 using the Steam Windows Vulkan build. Box64 runs the x64 game code. Android handles the window, Vulkan and input without a desktop container. Keep the recipe outside the Android catalog until Set up can download, prepare and launch the game without a second launcher or a manual import.
+This experimental runner uses the Steam Windows Vulkan build. Box64 runs the x64 code. Android handles the window, Vulkan, audio and input without a desktop container. The public catalog stays unchanged. Only debug builds that include the optional Hades assets offer the recipe.
 
 ## Device checks
 
-Injected Android gamepad events navigated the menu, selected an empty test slot and advanced past the title. The game played the intro, rendered Zagreus and the HUD, and accepted movement and interaction through the first door. In the next room, casting consumed a charge, enemies took and dealt damage, and death returned the player to the House of Hades. Physical controls, sustained performance and app resume still need testing. Unsupported imports can log a warning and return zero, so a successful launch does not establish full compatibility.
+On a Retroid Pocket 5 running Android 13, injected gamepad events navigated the menu, selected a slot, moved Zagreus, opened the first door and entered combat. Casting consumed a charge, enemies took and dealt damage, and death returned the player to the House of Hades. The test save reloaded after a process restart. Home and resume restored the picture, controls and audio using a persistent Android surface. The fallback for Android 11 lacks that surface.
+
+The stereo master meter registered nonzero output with Android FMOD and AAudio. Verify dialogue, music transitions and latency by ear. The bridge keeps Android mixer defaults and supports up to eight distinct guest event callback addresses. Unsupported imports can still log a warning and return zero. Physical controls, longer sessions and other GPUs need testing. An earlier build crashed once in VulkanMemoryAllocator at EngineWin64sv.dll +0x33a6fc. Repeated restarts succeeded, but the cause remains unknown.
 
 The game uses its bundled x64 Bink library for character animations as well as movies. The staging helper's `--no-video` option is for diagnostics only. It can leave characters invisible.
 
 ## File selection
 
-Steam app 1145360 splits [content](https://steamdb.info/depot/1145361/) and [release binaries](https://steamdb.info/depot/1145363/). Keep the relative paths of Content and x64Vk. The Vulkan executable loads EngineWin64sv.dll, which exports AppMain and InitWindow. Select the 720p packages and movies alongside the Vulkan shaders, audio and scripts. On the tested Steam installation the plan covers 2,998 files (4,291,026,780 bytes). The display can still be 1920 by 1080. No game assets belong in Git.
+Steam app 1145360 splits [content](https://steamdb.info/depot/1145361/) and [release binaries](https://steamdb.info/depot/1145363/). Only Hades.exe, EngineWin64sv.dll and bink2w64.dll are needed from x64Vk. The importer places them beside Content. The 720p packages and movies, Vulkan shaders, audio, scripts and binaries total 2,960 files (4,256,141,668 bytes) on the tested installation. The display can still be 1920 by 1080. No game assets belong in Git.
 
-Run the app unit tests with PORTHUB_HADES_DIR pointing to the root of a local Steam install for an optional read-only check. The synthetic selection test runs without the game.
+Run the app unit tests with PORTHUB_HADES_DIR pointing to a Steam install for a read-only selection check. Set PORTHUB_HADES_IMPORT_TEST=1 as well to hash and import the files to temporary storage (about 4 GiB). Synthetic tests run without the game.
 
 ## Native bridge
 
@@ -47,8 +49,21 @@ cmake --build build/probe
 python package_probe.py build/probe
 adb -s "$SERIAL" install -r build/probe/hades-probe.apk
 python stage_probe.py "$SERIAL" "$HADES_DIR" build/probe
-adb -s "$SERIAL" shell am start -n dev.porthub.hadesprobe/android.app.NativeActivity
+adb -s "$SERIAL" shell am start -n dev.porthub.hadesprobe/.GameActivity
 adb -s "$SERIAL" shell run-as dev.porthub.hadesprobe tail -100 files/probe.log
 ```
 
-HADES_DIR must contain x64Vk and Content. Staging streams the selected files into the debug app’s private storage. No game or account data is bundled with the APK. The profile is offline, with audio and telemetry disabled. Uninstalling the debug app removes its files **including its local test saves**.
+HADES_DIR must contain x64Vk and Content. Staging transfers one folder at a time via temporary tar archives. For audio, append `--fmod DIR` to the staging command with the two arm64 libraries listed in recipe.json. The script checks both hashes. The standalone probe defaults to silent operation. Uninstalling the app removes **all its local test saves**.
+
+## Opt-in PortHub build
+
+After the CMake build, use an empty, dedicated asset directory outside the checkout. Run the Python command from tools/hades-runner and Gradle from the repository root.
+
+```sh
+python package_probe.py build/probe --assets "$HADES_ASSETS"
+./gradlew :app:assembleDebug "-Pporthub.hadesAssets=$HADES_ASSETS"
+```
+
+The resulting PortHub debug build offers Set up for Steam app 1145360 on arm64 Android 12 or later. PortHub downloads the selected files, obtains the pinned Android FMOD libraries, and signs a small runner APK with an inventory of SHA-256 digests. Android may prompt to confirm installation. PortHub grants read access to the Hades download while the runner copies and verifies it. Keep space for both the download and private copy (about 8 GiB total plus overhead). The player never needs to pick a folder or configure Box64. A failed import can retry from PortHub and skips verified files. Saves live in the runner's private Users directory. Uninstalling the runner deletes those saves.
+
+Before release, test the complete Steam download, install dialog and cross-app URI grant on a device. The debug probe bypasses those steps.

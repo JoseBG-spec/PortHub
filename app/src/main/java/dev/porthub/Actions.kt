@@ -9,6 +9,7 @@ import dev.porthub.ports.DEFAULT_APK_PATTERN
 import dev.porthub.ports.CatalogPort
 import dev.porthub.ports.DataSpec
 import dev.porthub.ports.Recipe
+import dev.porthub.ports.HadesSetup
 import dev.porthub.store.LibraryGame
 import dev.porthub.store.Store
 import dev.porthub.steam.rootMessage
@@ -150,6 +151,7 @@ class Actions(private val ctx: Context) {
     fun setUp(game: LibraryGame, recipe: Recipe) {
         val key = setupKey(recipe)
         launchJob(key, "Setting up ${recipe.name}") {
+            if (recipe.hadesAudio != null) check(game.steamAppId == 1145360)
             if (recipe.needsGameFiles) {
                 val step1 = if (game.store == Store.BACKUP) "importing your backup" else "downloading from ${game.store.label}"
                 val steps = if (recipe.unity != null || recipe.embed != null) 2 else 3
@@ -166,6 +168,23 @@ class Actions(private val ctx: Context) {
                 // Unity games: PortHub builds the game's own app on the device (and copies its bundles).
                 s.jobs.update(key) { it.copy(message = "Step 2 of 2: building ${game.name} for Android") }
                 track(apkKey(recipe), "Building ${game.name}") { doUnityBuild(game, recipe, it) }
+            } else if (recipe.hadesAudio != null) {
+                s.jobs.update(key) { it.copy(message = "Step 2 of 2: preparing Hades") }
+                track(apkKey(recipe), "Preparing Hades") { k ->
+                    val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        s.placer.plan(s.files.dir(game), recipe.data)
+                    }
+                    val apk = HadesSetup.build(ctx, recipe, plan, s.embedBuilder) { p, m ->
+                        s.jobs.update(k) { it.copy(progress = p, message = m) }
+                    }
+                    try {
+                        s.jobs.update(k) { it.copy(progress = null, message = "Confirm installation in Android") }
+                        check(s.installer.install(apk) == HadesSetup.PACKAGE)
+                    } finally {
+                        apk.delete()
+                    }
+                    "Installed Hades"
+                }
             } else if (recipe.embed != null) {
                 // Ports that import a game built into their APK: the game goes into the port's app, nothing is copied.
                 s.jobs.update(key) { it.copy(message = "Step 2 of 2: adding ${game.name} to the port's app") }
@@ -184,7 +203,8 @@ class Actions(private val ctx: Context) {
                 s.jobs.update(key) { it.copy(message = "Adding ${game.name} to the home screen") }
                 runCatching { track(homeKey(recipe), "Adding ${game.name} to the home screen") { doHomeApp(game, recipe, it) } }
             }
-            launchPort(recipe, game)
+            val launched = launchPort(recipe, game)
+            if (recipe.hadesAudio != null) check(launched) { "Could not launch the signed Hades runner" }
             "Ready" + when {
                 recipe.embed != null -> " — the port imports the game the first time it opens"
                 recipe.data.mode == "stage" -> " — now follow the steps under \"Finish in the port\""
@@ -204,6 +224,14 @@ class Actions(private val ctx: Context) {
                 .apply { launchFlags(l).forEach { (k, v) -> putExtra(k, v) } }
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } ?: s.installer.launchIntent(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
+        if (recipe.hadesAudio != null) {
+            val cert = s.unityBuilder.signingCertificate() ?: return false
+            if (pkg != HadesSetup.PACKAGE || android.os.Build.VERSION.SDK_INT < 30 ||
+                !ctx.packageManager.hasSigningCertificate(pkg, cert, android.content.pm.PackageManager.CERT_INPUT_RAW_X509)) return false
+            val root = Uri.parse("content://${ctx.packageName}.hades.files/game/")
+            intent.clipData = android.content.ClipData.newRawUri("Hades", root)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+        }
         ctx.startActivity(intent)
         game?.let { s.history.played(it.key) }
         // Semi-automatic: float the steps left to do inside the port over it (when the player turned that on).

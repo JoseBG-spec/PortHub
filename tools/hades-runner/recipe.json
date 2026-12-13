@@ -4,7 +4,6 @@
     {
       "id": "hades-vulkan",
       "experimental": true,
-      "unavailable": "The Android runner is still in development.",
       "name": "Hades (PortHub Vulkan runner)",
       "game": "Hades",
       "steamAppIds": [1145360],
@@ -16,26 +15,35 @@
           "Content/Movies/720p/**", "Content/Scripts/**", "Content/Subtitles/**",
           "Content/Win/EffectsForgeVulkan/**", "Content/Win/Fonts/**",
           "Content/Win/Maps/**", "Content/Win/Packages/720p/**",
-          "x64Vk/Hades.exe", "x64Vk/*.dll", "x64Vk/*.cur"
+          "x64Vk/Hades.exe", "x64Vk/EngineWin64sv.dll", "x64Vk/bink2w64.dll"
         ]
       },
       "apk": { "packageName": "dev.porthub.hades" },
+      "embed": { "assetsDir": "install" },
+      "hadesAudio": {
+        "url": "https://github.com/utopia-rise/fmod-gdextension/releases/download/5.0.4-4.3.0/addons.zip",
+        "files": {
+          "fmod/libs/android/arm64/libfmod.so": "33ace0065d314e0423d306e415b99b2d2dc02e0557d07c123f3d625bd25ba9b3",
+          "fmod/libs/android/arm64/libfmodstudio.so": "1e37c3d5e95d6c1d4edea247263123c518537acb6181784084409a6b535dcf4f"
+        }
+      },
       "data": {
-        "mode": "shared",
-        "target": "PortHub/Hades/Game",
-        "move": true,
+        "mode": "private",
         "include": [
           "Content/Audio/**", "Content/Game/**", "Content/Maps/**",
           "Content/Movies/720p/**", "Content/Scripts/**", "Content/Subtitles/**",
           "Content/Win/EffectsForgeVulkan/**", "Content/Win/Fonts/**",
           "Content/Win/Maps/**", "Content/Win/Packages/720p/**",
-          "x64Vk/Hades.exe", "x64Vk/*.dll", "x64Vk/*.cur"
+          "x64Vk/Hades.exe", "x64Vk/EngineWin64sv.dll", "x64Vk/bink2w64.dll"
         ],
         "requiredFiles": [
           "x64Vk/Hades.exe",
           "x64Vk/EngineWin64sv.dll",
-          "x64Vk/lua52.dll",
-          "x64Vk/fmodstudio.dll",
+          "Content/Audio/FMOD/Build/Desktop/VO.fsb",
+          "Content/Audio/FMOD/Build/Desktop/MasterBank.bank",
+          "Content/Audio/FMOD/Build/Desktop/MasterBank.strings.bank",
+          "Content/Audio/FMOD/Build/Desktop/Music.bank",
+          "Content/Audio/FMOD/Build/Desktop/Sounds.bank",
           "x64Vk/bink2w64.dll",
           "Content/Scripts/Main.lua",
           "Content/Win/EffectsForgeVulkan/AddColor.frag",

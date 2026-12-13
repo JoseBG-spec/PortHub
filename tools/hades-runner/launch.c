@@ -74,12 +74,14 @@ int test_vulkan(void)
     return !count || (r != VK_SUCCESS && r != VK_INCOMPLETE);
 }
 
-// Offline developer profile. Audio and telemetry depend on unported services.
+int audio_ready(void);
 static char *args[] = {"Hades.exe", "/UseAnalytics=false", "/UseNativeAnalytics=false",
                        "/UseTelemetry=false", "/UseSound=false", "/DisableAudio=true",
                        "/DirectLoadShell=true", "/UseResourceLoaderSingleThread=true", NULL};
 static const char *command_line(void)
 {
+    if (audio_ready()) return "Hades.exe /UseAnalytics=false /UseNativeAnalytics=false "
+        "/UseTelemetry=false /UseSound=true /DisableAudio=false /DirectLoadShell=true /UseResourceLoaderSingleThread=true";
     return "Hades.exe /UseAnalytics=false /UseNativeAnalytics=false /UseTelemetry=false "
            "/UseSound=false /DisableAudio=true /DirectLoadShell=true /UseResourceLoaderSingleThread=true";
 }
@@ -104,6 +106,10 @@ int launch(pe_image_t *img)
     pe_image_t exe = {0};
     if (pe_load("Hades.exe", &exe) || !exe.entry_rva || exe.tls_rva) return 8;
     engine = img;
+    if (audio_ready()) {
+        args[4] = "/UseSound=true";
+        args[5] = "/DisableAudio=false";
+    }
     shim_proc_hook = lookup;
     shim_dll_hook = load_library;
     fprintf(stderr, "[hades] entering Hades.exe\n");

@@ -29,6 +29,16 @@ import dev.porthub.ui.LoginScreen
 import dev.porthub.ui.PortHubTheme
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        PortHubApp.services.actions.foreground.value = true
+    }
+
+    override fun onPause() {
+        PortHubApp.services.actions.foreground.value = false
+        super.onPause()
+    }
+
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var triggerHeld = 0
 

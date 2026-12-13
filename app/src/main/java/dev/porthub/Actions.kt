@@ -16,6 +16,7 @@ import dev.porthub.steam.rootMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Asks the UI for a yes/no, with an optional link to read first ([url]); [result] gets the answer. */
@@ -37,6 +38,7 @@ class TreeRequest(val initialUri: Uri?, val title: String, val result: Completab
  * confirmation, folder picker).
  */
 class Actions(private val ctx: Context) {
+    internal val foreground = MutableStateFlow(false)
     private val s get() = PortHubApp.services
 
     private val _treeRequest = MutableStateFlow<TreeRequest?>(null)
@@ -151,7 +153,10 @@ class Actions(private val ctx: Context) {
     fun setUp(game: LibraryGame, recipe: Recipe) {
         val key = setupKey(recipe)
         launchJob(key, "Setting up ${recipe.name}") {
-            if (recipe.hadesAudio != null) check(game.steamAppId == 1145360)
+            if (recipe.hadesAudio != null) {
+                check(game.steamAppId == 1145360)
+                (recipe.unavailable ?: HadesSetup.incompatibility(ctx))?.let { error(it) }
+            }
             if (recipe.needsGameFiles) {
                 val step1 = if (game.store == Store.BACKUP) "importing your backup" else "downloading from ${game.store.label}"
                 val steps = if (recipe.unity != null || recipe.embed != null) 2 else 3
@@ -171,10 +176,11 @@ class Actions(private val ctx: Context) {
             } else if (recipe.hadesAudio != null) {
                 s.jobs.update(key) { it.copy(message = "Step 2 of 2: preparing Hades") }
                 track(apkKey(recipe), "Preparing Hades") { k ->
+                    val root = s.files.dir(game)
                     val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        s.placer.plan(s.files.dir(game), recipe.data)
+                        s.placer.plan(root, recipe.data)
                     }
-                    val apk = HadesSetup.build(ctx, recipe, plan, s.embedBuilder) { p, m ->
+                    val apk = HadesSetup.build(ctx, recipe, root, plan, s.embedBuilder) { p, m ->
                         s.jobs.update(k) { it.copy(progress = p, message = m) }
                     }
                     try {
@@ -203,6 +209,10 @@ class Actions(private val ctx: Context) {
                 s.jobs.update(key) { it.copy(message = "Adding ${game.name} to the home screen") }
                 runCatching { track(homeKey(recipe), "Adding ${game.name} to the home screen") { doHomeApp(game, recipe, it) } }
             }
+            if (recipe.hadesAudio != null) {
+                s.jobs.update(key) { it.copy(message = "Return to PortHub to finish opening Hades") }
+                foreground.first { it }
+            }
             val launched = launchPort(recipe, game)
             if (recipe.hadesAudio != null) check(launched) { "Could not launch the signed Hades runner" }
             "Ready" + when {
@@ -228,9 +238,11 @@ class Actions(private val ctx: Context) {
             val cert = s.unityBuilder.signingCertificate() ?: return false
             if (pkg != HadesSetup.PACKAGE || android.os.Build.VERSION.SDK_INT < 30 ||
                 !ctx.packageManager.hasSigningCertificate(pkg, cert, android.content.pm.PackageManager.CERT_INPUT_RAW_X509)) return false
-            val root = Uri.parse("content://${ctx.packageName}.hades.files/game/")
-            intent.clipData = android.content.ClipData.newRawUri("Hades", root)
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            if (game?.steamAppId == 1145360) {
+                val root = HadesSetup.sourceUri(ctx, s.files.dir(game))
+                intent.clipData = android.content.ClipData.newRawUri("Hades", root)
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            }
         }
         ctx.startActivity(intent)
         game?.let { s.history.played(it.key) }

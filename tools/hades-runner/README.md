@@ -66,4 +66,10 @@ python package_probe.py build/probe --assets "$HADES_ASSETS"
 
 The resulting PortHub debug build offers Set up for Steam app 1145360 on arm64 Android 12 or later. PortHub downloads the selected files, obtains the pinned Android FMOD libraries, and signs a small runner APK with an inventory of SHA-256 digests. Android may prompt to confirm installation. PortHub grants read access to the Hades download while the runner copies and verifies it. Keep space for both the download and private copy (about 8 GiB total plus overhead). The player never needs to pick a folder or configure Box64. A failed import can retry from PortHub and skips verified files. Saves live in the runner's private Users directory. Uninstalling the runner deletes those saves.
 
-Before release, test the complete Steam download, install dialog and cross-app URI grant on a device. The debug probe bypasses those steps.
+## Two-app test and release blockers
+
+On a Retroid Pocket 5 with Android 13, a separate trial host used a staged copy of the completed Steam download. The test exercised the FMOD fetch, signing, Android installer, temporary read grant, import and launch. The system did not provide the host's external files directory. The internal fallback imported all 2,960 files without a storage permission prompt. An update launched automatically when the host returned to the foreground and retained the test save. A live Steam download and the normal PortHub screen flow still need testing.
+
+The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, the external storage path and first-time installation permission before release.
+
+The wall collision failure blocks release. Load the first House of Hades save, wait for control and walk straight up from the pool steps toward the brazier. The player can cross the wall into the corridor. Check enemies and sword finishers against a wall and in open space after fixing collision. Keep the original impact velocities. The runner now requests compressed voice samples and lifts the VO bus by 3 dB. Check overlapping lines, dialogue balance and memory pressure during longer sessions.

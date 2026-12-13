@@ -46,7 +46,17 @@ static float xmm(int index)
 }
 typedef int (*volume_t)(void *, float);
 static volume_t bus_volume, event_volume, pitch;
-static int set_bus(void *p) { return bus_volume(p, xmm(1)); }
+// Apply a modest dialogue lift after the game's volume control. Do not
+// amplify child buses separately or change the player's mute setting.
+static int (*bus_path)(void *, char *, int, int *);
+static int set_bus(void *p)
+{
+    float level = xmm(1);
+    char name[64];
+    if (bus_path && !bus_path(p, name, sizeof name, NULL) && !strcmp(name, "bus:/VO"))
+        level *= 1.4125375f; // +3 dB
+    return bus_volume(p, level);
+}
 static int set_volume(void *p) { return event_volume(p, xmm(1)); }
 static int set_pitch(void *p) { return pitch(p, xmm(1)); }
 static int (*parameter)(void *, const char *, float, int);
@@ -60,14 +70,18 @@ static int (*settings)(void *, float, float, float);
 static int three_d(void *p) { return settings(p, xmm(1), xmm(2), xmm(3)); }
 static int (*distance)(void *, float *, float *);
 static int maximum(void *p, float *out) { return distance(p, NULL, out); }
-static int (*paused)(void *, int *);
-static int get_paused(void *p, unsigned char *out)
+typedef int (*bool_query)(void *, int *);
+static bool_query paused, virtualized;
+// FMOD_BOOL is four bytes in the C API. The guest C++ bool is one.
+static int query_bool(bool_query query, void *p, unsigned char *out)
 {
     int value = 0;
-    int r = paused(p, &value);
+    int r = query(p, &value);
     if (!r) *out = !!value;
     return r;
 }
+static int get_paused(void *p, unsigned char *out) { return query_bool(paused, p, out); }
+static int is_virtual(void *p, unsigned char *out) { return query_bool(virtualized, p, out); }
 static void *meter;
 struct levels { int samples; float peak[32], rms[32]; short channels; };
 static int (*read_meter)(void *, struct levels *, struct levels *);
@@ -107,9 +121,11 @@ static int voice(void *p, const char *data, u32 mode, void *info, void **out)
 {
     // Only the voice archive uses CreateSound. Avoid passing the desktop
     // CREATESOUNDEXINFO or any guest file callbacks into the Android mixer.
-    int r = sound(p, "Content/Audio/FMOD/Build/Desktop/VO.fsb", 0x80, NULL, out);
-    fprintf(stderr, "[audio] voice archive %d\n", r);
-    return r;
+    // Preserve FMOD_3D and CREATECOMPRESSEDSAMPLE. Forcing one shared
+    // stream prevents overlapping lines from playing independently.
+    const u32 spatial = 0x8, compressed = 0x200;
+    return sound(p, "Content/Audio/FMOD/Build/Desktop/VO.fsb",
+                 mode & (spatial | compressed), NULL, out);
 }
 static int (*state)(void *, int *, u32 *, int *, int *);
 static int get_state(void *p, int *open, u32 *percent, unsigned char *starving, unsigned char *busy)
@@ -214,7 +230,12 @@ void *audio_import(const char *dll, const char *name)
     MAP(Studio_EventInstance_SetPitch, pitch, set_pitch)
     MAP(Studio_EventInstance_SetParameterByName, parameter, set_parameter)
     MAP(Studio_EventInstance_GetPaused, paused, get_paused)
-    MAP(Studio_Bus_SetVolume, bus_volume, set_bus)
+    MAP(Studio_EventInstance_IsVirtual, virtualized, is_virtual)
+    if (!strcmp(api, "FMOD_Studio_Bus_SetVolume")) {
+        bus_path = dlsym(studio, "FMOD_Studio_Bus_GetPath");
+        bus_volume = fn;
+        return set_bus;
+    }
     MAP(Studio_EventDescription_GetMinMaxDistance, distance, maximum)
     MAP(DSP_SetParameterFloat, dsp_float, set_dsp)
     MAP(System_Set3DSettings, settings, three_d)

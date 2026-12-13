@@ -5,6 +5,52 @@
 #include <unistd.h>
 #include <stdio.h>
 #include "wsi.h"
+#include <stdlib.h>
+#include <string.h>
+
+// A declared Android Vulkan feature does not ensure that the installed
+// driver can create an instance and expose a graphics queue and swapchain.
+static int usable_gpu(VkPhysicalDevice gpu)
+{
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gpu, &props);
+    if (props.apiVersion < VK_API_VERSION_1_1) return 0;
+    uint32_t n = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, NULL);
+    VkQueueFamilyProperties *queues = calloc(n, sizeof *queues);
+    if (!queues) return 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(gpu, &n, queues);
+    int graphics = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        graphics |= (queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+    free(queues);
+    if (!graphics || vkEnumerateDeviceExtensionProperties(gpu, NULL, &n, NULL) != VK_SUCCESS) return 0;
+    VkExtensionProperties *extensions = calloc(n, sizeof *extensions);
+    if (!extensions) return 0;
+    int swapchain = 0;
+    if (vkEnumerateDeviceExtensionProperties(gpu, NULL, &n, extensions) == VK_SUCCESS)
+        for (uint32_t i = 0; i < n; ++i)
+            if (!strcmp(extensions[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) swapchain = 1;
+    free(extensions);
+    return swapchain;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_porthub_hadesprobe_SetupActivity_driverReady(JNIEnv *env, jclass cls)
+{
+    const char *extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
+    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app, .enabledExtensionCount = 2, .ppEnabledExtensionNames = extensions};
+    VkInstance instance;
+    if (vkCreateInstance(&info, NULL, &instance) != VK_SUCCESS) return JNI_FALSE;
+    uint32_t n = 1;
+    VkPhysicalDevice gpu;
+    VkResult result = vkEnumeratePhysicalDevices(instance, &n, &gpu);
+    int supported = (result == VK_SUCCESS || result == VK_INCOMPLETE) && n && usable_gpu(gpu);
+    vkDestroyInstance(instance, NULL);
+    return supported;
+}
 
 int hades_probe(int argc, char **argv);
 void audio_init(void);

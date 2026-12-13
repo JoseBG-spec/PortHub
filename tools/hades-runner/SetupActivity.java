@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 public final class SetupActivity extends Activity {
     private static final java.util.concurrent.Executor IO = Executors.newSingleThreadExecutor();
     private TextView message;
+    private static native boolean driverReady();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -23,12 +24,22 @@ public final class SetupActivity extends Activity {
         setContentView(message);
         IO.execute(() -> {
             try {
+                System.loadLibrary("hadesprobe");
+                if (!driverReady()) {
+                    runOnUiThread(() -> message.setText("Hades could not start the Vulkan 1.1 graphics driver. Check for a system update. This device may be unsupported."));
+                    return;
+                }
                 prepare();
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     startActivity(new Intent(this, GameActivity.class));
                     finish();
                 });
+            } catch (UnsatisfiedLinkError e) {
+                android.util.Log.e("Hades", "Runner unavailable", e);
+                runOnUiThread(() -> message.setText("This device could not load the ARM64 Hades runner."));
+            } catch (SecurityException e) {
+                runOnUiThread(() -> message.setText("Open Hades from PortHub to finish importing the game files."));
             } catch (Exception e) {
                 android.util.Log.e("Hades", "Setup failed", e);
                 runOnUiThread(() -> message.setText("Could not prepare Hades. Check available storage and run Set up in PortHub again."));
@@ -50,8 +61,13 @@ public final class SetupActivity extends Activity {
                 if (!file.setReadOnly()) throw new IOException("Cannot protect audio library");
             }
         }
+        // Only trust the provider named in the locally signed APK.
+        final Uri root;
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(getAssets().open("install/authority")))) {
+            root = Uri.parse(reader.readLine());
+        }
         GameFiles.importAll(dir, getAssets().open("install/files.bin"), name -> {
-            Uri.Builder uri = Uri.parse("content://dev.porthub.hades.files/game").buildUpon();
+            Uri.Builder uri = root.buildUpon();
             for (String part : name.split("/")) uri.appendPath(part);
             InputStream in = getContentResolver().openInputStream(uri.build());
             if (in == null) throw new IOException("Download unavailable");

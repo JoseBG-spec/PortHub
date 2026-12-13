@@ -46,6 +46,9 @@ Run these commands from tools/hades-runner. Use a separate build directory from 
 ```sh
 cmake -S . -B build/probe -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBOX64="$BOX64"
 cmake --build build/probe
+adb -s "$SERIAL" push build/probe/hades-probe /data/local/tmp/hades-import-test
+adb -s "$SERIAL" shell 'chmod 700 /data/local/tmp/hades-import-test && /data/local/tmp/hades-import-test --test-imports'
+adb -s "$SERIAL" shell rm /data/local/tmp/hades-import-test
 python package_probe.py build/probe
 adb -s "$SERIAL" install -r build/probe/hades-probe.apk
 python stage_probe.py "$SERIAL" "$HADES_DIR" build/probe
@@ -72,4 +75,10 @@ On a Retroid Pocket 5 with Android 13, a separate trial host used a staged copy 
 
 The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, the external storage path and first-time installation permission before release.
 
-The wall collision failure blocks release. Load the first House of Hades save, wait for control and walk straight up from the pool steps toward the brazier. The player can cross the wall into the corridor. Check enemies and sword finishers against a wall and in open space after fixing collision. Keep the original impact velocities. The runner now requests compressed voice samples and lifts the VO bus by 3 dB. Check overlapping lines, dialogue balance and memory pressure during longer sessions.
+The runner requests compressed voice samples and lifts the VO bus by 3 dB. Check overlapping lines, dialogue balance and memory pressure during longer sessions.
+
+## Collision regression
+
+The Steam engine reads the MSVC data export `_FInf` during polygon collision tests. The runner must supply the address of positive single-precision infinity. The CLI test above checks that binding without loading game files.
+
+On the Retroid Pocket 5, hold Up from the House of Hades pool steps after control returns. The brazier should block movement and the player should still be able to walk away. Before the fix this route continued into the corridor behind the wall. In Tartarus, walk into a pillar, then land the third sword strike with a thug between the player and a solid railing. The test run stopped at the pillar and the railing triggered Wall Slam damage. The original sword velocities are unchanged. Compare unobstructed knockback against the desktop game separately.

@@ -7,8 +7,7 @@
 static pe_image_t video;
 static int loaded;
 
-void *__real_bx_import_bridge(bx_import_t *);
-void *__wrap_bx_import_bridge(bx_import_t *im)
+void *video_export(bx_import_t *im)
 {
     if (!strcasecmp(im->dll, "bink2w64.dll") && !access("bink2w64.dll", R_OK)) {
         if (!loaded) {
@@ -20,7 +19,7 @@ void *__wrap_bx_import_bridge(bx_import_t *im)
         if (!fn) { fprintf(stderr, "[hades] missing Bink export %s\n", im->name); _Exit(15); }
         return fn;
     }
-    return __real_bx_import_bridge(im);
+    return NULL;
 }
 int video_attach(void)
 {

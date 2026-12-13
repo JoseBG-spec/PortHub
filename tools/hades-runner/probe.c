@@ -2,20 +2,36 @@
 #include "wsi.h"
 #include <unistd.h>
 #include <limits.h>
+#include <math.h>
 
 extern bx_import_t hades_crt[], hades_math[], hades_platform[], hades_jump[], hades_launch[];
 extern bx_import_t hades_extra[], hades_kernel[], hades_display[], hades_stdio[], video_imports[];
 int video_attach(void);
+void *video_export(bx_import_t *im);
 void *audio_import(const char *, const char *);
 void *sdl_impl(const char *name);
 int test_vulkan(void);
 int launch(pe_image_t *img);
 void shim_note_image(uint8_t *, size_t);
 
+// The polygon solver initializes its minimum overlap from this MSVC data
+// export. A callable bridge would make it read instruction bytes as a float.
+static const float positive_infinity = INFINITY;
+static bx_import_t finf = {"MSVCP140.dll", "_FInf", (void *)&positive_infinity, 0};
+
+void *__real_bx_import_bridge(bx_import_t *);
+void *__wrap_bx_import_bridge(bx_import_t *im)
+{
+    if (im == &finf) return im->fn;
+    void *guest = video_export(im);
+    return guest ? guest : __real_bx_import_bridge(im);
+}
+
 // The Unity fallback table has 512 slots. The Hades engine imports over 800
 // symbols. Keep probe-owned records stable for the lifetime of Box64.
 bx_import_t *__wrap_shim_lookup(const char *dll, const char *name)
 {
+    if (!strcasecmp(dll, finf.dll) && !strcmp(name, finf.name)) return &finf;
     bx_import_t *tables[] = {
         video_imports, hades_stdio, hades_display, hades_extra, hades_kernel, hades_jump, hades_launch,
         hades_crt, hades_math, hades_platform, shim_seh_table, shim_core_table,

@@ -1,4 +1,4 @@
-"""Package the private Hades test activity. No game files are put in the APK."""
+"""Package the Hades runner or test activity. No game files are put in the APK."""
 import argparse
 import os
 import shutil
@@ -11,7 +11,7 @@ parser.add_argument("build", type=Path, help="Android CMake build directory")
 parser.add_argument("--sdk", type=Path, default=os.environ.get("ANDROID_HOME"))
 parser.add_argument("--tools", default="36.0.0")
 parser.add_argument("--ndk", default="28.2.13676358")
-parser.add_argument("--assets", type=Path, help="Prepare the optional PortHub debug asset directory")
+parser.add_argument("--assets", type=Path, help="Prepare the optional PortHub runner asset directory")
 args = parser.parse_args()
 if not args.sdk:
     parser.error("Set ANDROID_HOME or pass --sdk")
@@ -43,6 +43,7 @@ execute(tools / "aapt2", "link", "-I", args.sdk / "platforms/android-36/android.
 with ZipFile(out / "unsigned.apk", "a") as apk:
     apk.write(out / "classes.dex", "classes.dex")
     apk.write(out / "stub-x64", "assets/stub-x64")
+    apk.write(src / "Box64-LICENSE.txt", "assets/Box64-LICENSE.txt")
     apk.write(out / "probe.so", "lib/arm64-v8a/libhadesprobe.so")
 execute(tools / "zipalign", "-f", "4", "unsigned.apk", "aligned.apk")
 if args.assets:

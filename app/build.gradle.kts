@@ -13,8 +13,8 @@ android {
         applicationId = "dev.porthub"
         minSdk = 26
         targetSdk = 36
-        versionCode = 41
-        versionName = "0.3.11"
+        versionCode = 42
+        versionName = "0.3.12"
         // x86_64 is only for the emulator; -Pporthub.deviceOnly=true leaves it out (a smaller APK for phones).
         ndk {
             abiFilters += if (project.findProperty("porthub.deviceOnly") == "true") listOf("arm64-v8a")
@@ -35,12 +35,18 @@ android {
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets.getByName("test").java.srcDir("../tools/hades-runner/installer")
-    // Only opt-in debug builds include the experimental game runner.
+    // Supply the generated runner and recipe together, without any Steam game files.
     providers.gradleProperty("porthub.hadesAssets").orNull?.let { assetsDir ->
-        sourceSets.getByName("debug").apply {
-            assets.srcDir(assetsDir)
-            manifest.srcFile("src/hades/AndroidManifest.xml")
-            res.srcDir("src/hades/res")
+        val root = file(assetsDir)
+        require(listOf("runner.apk", "recipe.json").all { root.resolve("hades/$it").isFile }) {
+            "Generate the Hades assets with tools/hades-runner/package_probe.py before building."
+        }
+        listOf("debug", "release").forEach { variant ->
+            sourceSets.getByName(variant).apply {
+                assets.srcDir(root)
+                manifest.srcFile("src/hades/AndroidManifest.xml")
+                res.srcDir("src/hades/res")
+            }
         }
     }
     packaging {

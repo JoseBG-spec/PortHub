@@ -1,6 +1,6 @@
 # Hades I on Android
 
-This experimental runner uses the Steam Windows Vulkan build. Box64 runs the x64 code. Android handles the window, Vulkan, audio and input without a desktop container. The public catalog stays unchanged. Only debug builds that include the optional Hades assets offer the recipe.
+This experimental runner uses the Steam Windows Vulkan build. Box64 runs the x64 code. Android handles the window, Vulkan, audio and input without a desktop container. PortHub 0.3.12 includes the experimental Steam recipe. Local builds need the generated runner assets.
 
 ## Device checks
 
@@ -64,10 +64,10 @@ After the CMake build, use an empty, dedicated asset directory outside the check
 
 ```sh
 python package_probe.py build/probe --assets "$HADES_ASSETS"
-./gradlew :app:assembleDebug "-Pporthub.hadesAssets=$HADES_ASSETS"
+./gradlew :app:assembleRelease -Pporthub.deviceOnly=true "-Pporthub.hadesAssets=$HADES_ASSETS"
 ```
 
-The resulting PortHub debug build offers Set up for Steam app 1145360 on arm64 Android 12 or later. PortHub downloads the selected files, obtains the pinned Android FMOD libraries, and signs a small runner APK with an inventory of SHA-256 digests. Android may prompt to confirm installation. PortHub grants read access to the Hades download while the runner copies and verifies it. Keep space for both the download and private copy (about 8 GiB total plus overhead). The player never needs to pick a folder or configure Box64. A failed import can retry from PortHub and skips verified files. Saves live in the runner's private Users directory. Uninstalling the runner deletes those saves.
+The resulting PortHub build offers Set up for Steam app 1145360 on arm64 Android 12 or later. PortHub downloads the selected files, obtains the pinned Android FMOD libraries, and signs a small runner APK with an inventory of SHA-256 digests. Android may prompt to confirm installation. PortHub grants read access to the Hades download while the runner copies and verifies it. Keep space for both the download and private copy (about 8 GiB total plus overhead). The player never needs to pick a folder or configure Box64. A failed import can retry from PortHub and skips verified files. Saves live in the runner's private Users directory. Uninstalling the runner deletes those saves.
 
 ## Reinstalling and updating
 
@@ -75,7 +75,7 @@ The resulting PortHub debug build offers Set up for Steam app 1145360 on arm64 A
 
 PortHub shows the active step separately from the progress of the current operation. After Android confirms installation, the runner shows progress by bytes verified and the number of files completed. The two figures can differ because the files vary in size.
 
-## Two-app test and release blockers
+## Two-app test and limitations
 
 On a Retroid Pocket 5 with Android 13, a separate trial build used the normal PortHub library and a live Steam account. After Steam sign-in, selecting Hades and tapping **Set up** opened Android's install permission screen. Allowing installs and returning to PortHub started the download automatically. Steam delivered 2,960 game files (4,256,141,668 bytes). PortHub fetched FMOD, built and signed the runner, and displayed Android's **Install** confirmation.
 
@@ -83,7 +83,7 @@ After confirmation, the runner imported the files automatically and opened the g
 
 After the first door, the pause menu confirmed an autosave in Tartarus. Reinstalling the runner preserved the save. Slot one resumed in the same chamber.
 
-The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, Android versions and the external storage path before release.
+The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Other GPUs, Android versions and external storage still need wider testing.
 
 ## Saves
 

@@ -71,9 +71,13 @@ The resulting PortHub debug build offers Set up for Steam app 1145360 on arm64 A
 
 ## Two-app test and release blockers
 
-On a Retroid Pocket 5 with Android 13, a separate trial host used a staged copy of the completed Steam download. The test exercised the FMOD fetch, signing, Android installer, temporary read grant, import and launch. The system did not provide the host's external files directory. The internal fallback imported all 2,960 files without a storage permission prompt. An update launched automatically when the host returned to the foreground and retained the test save. A live Steam download and the normal PortHub screen flow still need testing.
+On a Retroid Pocket 5 with Android 13, a separate trial build used the normal PortHub library and a live Steam account. After Steam sign-in, selecting Hades and tapping **Set up** opened Android's install permission screen. Allowing installs and returning to PortHub started the download automatically. Steam delivered 2,960 game files (4,256,141,668 bytes). PortHub fetched FMOD, built and signed the runner, and displayed Android's **Install** confirmation.
 
-The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, the external storage path and first-time installation permission before release.
+After confirmation, the runner imported the files automatically and opened the game. The host used internal storage because its external files directory was unavailable. All-files access remained off. The player could start a new game, move and attack. **Play** reopened Hades after a cold restart without repeating setup.
+
+After the first door, the pause menu confirmed an autosave in Tartarus. **Set up again** verified the Steam download and updated the runner. Slot one resumed in the same chamber. Steam Cloud import into Hades is unsupported. **Keep a copy in PortHub** targets shared storage outside the runner and does not populate its save slots.
+
+The recipe requires ARM64, Android 12 or newer, 4 KiB pages and Vulkan 1.1. The runner checks instance creation, a graphics queue and swapchain support before import. Rendering still depends on the driver. Test other GPUs, Android versions and the external storage path before release.
 
 ## Dialogue regression
 

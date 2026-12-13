@@ -3,6 +3,7 @@
   "recipes": [
     {
       "id": "hades-vulkan",
+      "verified": true,
       "experimental": true,
       "notes": "Experimental Steam runner using Box64 and Android Vulkan. Requires Android 12+, ARM64, 4 KB memory pages, Vulkan 1.1 and a controller. Allow about 8 GiB for the download and private game copy. Tested on the Retroid Pocket 5. Graphics drivers vary, and Vulkan support alone does not guarantee compatibility. Uninstalling Hades removes its local saves.",
       "name": "Hades (PortHub Vulkan runner)",

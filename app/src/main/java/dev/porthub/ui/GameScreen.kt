@@ -392,7 +392,10 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
 
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (!game.isUnowned) key(tick) { PermissionsCard() }
+            if (!game.isUnowned) key(tick) {
+                // A private import uses a temporary read grant, even on the first install.
+                PermissionsCard(needsFileAccess = recipes.isEmpty() || recipes.any { it.data.mode != "private" })
+            }
             if (game.store == dev.porthub.store.Store.BACKUP && !game.isPlaceholder) BackupCard(game, hasRecipe = recipes.any { it.backup != null })
 
             if (recipes.isEmpty()) {
@@ -721,10 +724,10 @@ private fun missingPermissionIntent(ctx: Context, recipe: Recipe): Intent? {
 private fun key(k: Any, content: @Composable () -> Unit) = androidx.compose.runtime.key(k) { content() }
 
 @Composable
-private fun PermissionsCard() {
+private fun PermissionsCard(needsFileAccess: Boolean) {
     val ctx = LocalContext.current
     val s = PortHubApp.services
-    val files = s.placer.hasAllFilesAccess()
+    val files = !needsFileAccess || s.placer.hasAllFilesAccess()
     val install = s.installer.canInstall()
     if (files && install) return
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -995,7 +998,7 @@ private fun RecipeCard(
                 detail = "Install the Android runner and load the Steam files automatically",
                 job = apkJob,
                 button = "Set up",
-                enabled = s.installer.canInstall(),
+                enabled = setUpEnabled && s.installer.canInstall(),
                 onClick = { actions.setUp(game, recipe) },
             ) else if (recipe.unity != null || recipe.macos != null) Step(
                 // Unity and macOS games: PortHub builds the game's own app here.

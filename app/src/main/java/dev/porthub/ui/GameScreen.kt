@@ -103,9 +103,10 @@ import dev.porthub.store.LibraryGame
 fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (String) -> Unit) {
     val s = PortHubApp.services
     val library by s.library.collectAsStateWithLifecycle()
-    val unowned by s.unowned.collectAsStateWithLifecycle()
+    val ownedGame = library.firstOrNull { it.key == gameKey }
+    val unowned = if (ownedGame == null) s.discover.collectAsStateWithLifecycle().value else emptyList()
     val catalogPorts by s.catalog.ports.collectAsStateWithLifecycle()
-    val game = library.firstOrNull { it.key == gameKey } ?: unowned.firstOrNull { it.key == gameKey }
+    val game = ownedGame ?: unowned.firstOrNull { it.key == gameKey }
         ?: run { Text("Game not found in your library."); return }
 
     val offers = remember(game, catalogPorts) { Offers.forGame(game, s.recipes, s.catalog.matchesFor(game.name)) }
@@ -123,6 +124,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
     val scope = rememberCoroutineScope()
     // One-tap setup waiting on a Settings screen: "<recipe id>|<settings action>".
     var pendingSetup by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingRefresh by rememberSaveable { mutableStateOf(false) }
     // Converting an .nsp/.xci: asks whether to apply a title update too (answered by the dialog below).
     var updatePrompt by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     /**
@@ -210,10 +212,11 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
         }
     }
 
-    val startSetup: (Recipe) -> Unit = { r ->
+    fun startSetup(r: Recipe, refresh: Boolean = false) {
         val missing = missingPermissionIntent(ctx, r)
         if (missing != null) {
             pendingSetup = "${r.id}|${missing.action}"
+            pendingRefresh = refresh
             ctx.startActivity(missing)
         } else if (game.isPlaceholder) {
             pendingSetup = null
@@ -226,7 +229,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
             else pickBackup(r, setUp = true, folder = input?.pick == "folder")
         } else {
             pendingSetup = null
-            actions.setUp(game, r)
+            actions.setUp(game, r, refresh)
         }
     }
 
@@ -241,7 +244,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
             when {
                 r == null -> pendingSetup = null
                 stillMissing?.action == action -> pendingSetup = null // not granted; don't nag
-                else -> startSetup(r) // granted: continue (or ask for the next permission)
+                else -> startSetup(r, pendingRefresh)
             }
         }
         onPauseOrDispose {}
@@ -263,12 +266,16 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
     }
     // Ports installed for this game, for the Play buttons up top (re-checked on resume via tick). A port PortHub can't
     // install ("unavailable": the player builds the APK themselves) counts once its app is there.
-    val installedRecipes = remember(recipes, tick) {
+    val jobs by s.jobs.state.collectAsStateWithLifecycle()
+    val hades = recipes.singleOrNull()?.takeIf { it.hadesAudio != null && it.unavailable == null && !game.isUnowned }
+    val setup = hades?.let { jobs[actions.setupKey(it)] }
+    val working = setup?.running == true
+    val saving = hades != null && jobs[actions.cloudKey(game)]?.running == true
+    val installedRecipes = remember(recipes, tick, working) {
         recipes.filter { s.installer.isInstalled(s.installer.knownPackage(it)) }
             .distinctBy { s.installer.knownPackage(it) }
     }
     val bestRecipe = primaryRecipes.firstOrNull { it.unavailable == null } ?: recipes.firstOrNull { it.unavailable == null }
-    val jobs by s.jobs.state.collectAsStateWithLifecycle()
     val firstAction = remember { FocusRequester() }
     val rootFocus = remember { FocusRequester() }
     LaunchedEffect(gameKey) {
@@ -278,7 +285,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
         delay(80)
         runCatching { firstAction.requestFocus() }
     }
-    val play = { r: Recipe -> actions.launchPort(r, game); Unit }
+    val play = { r: Recipe -> if (!working && !saving) actions.launchPort(r, game); Unit }
 
     val header: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -287,7 +294,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                 StoreBadge(game.store, label = game.badge)
                 SetupLevel.best(recipes.map { SetupLevel.of(it, s.backups.inputFor(it)) })?.let { LevelPill(it) }
                 if (recipes.isNotEmpty() && recipes.none { it.verified }) UnverifiedPill()
-                if (installedRecipes.isNotEmpty()) Text("Installed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                if (installedRecipes.isNotEmpty() && !working) Text("Installed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
             }
             s.history.lastPlayed(game.key).takeIf { it > 0 }?.let { t ->
                 val days = ((System.currentTimeMillis() - t) / 86_400_000L).toInt()
@@ -295,6 +302,44 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                     when (days) { 0 -> "Last played today"; 1 -> "Last played yesterday"; else -> "Last played $days days ago" },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (hades != null) {
+                val installed = installedRecipes.isNotEmpty()
+                val failed = setup?.error != null
+                val canCancel = working && setup?.cancellable == true
+                val label = when {
+                    canCancel -> "Cancel setup"
+                    working -> "Finishing setup…"
+                    installed -> "Play"
+                    failed -> "Retry setup"
+                    s.files.isDownloaded(game) -> "Install from download"
+                    else -> "Set up"
+                }
+                Button(
+                    onClick = {
+                        when {
+                            canCancel -> actions.cancel(game, hades)
+                            installed -> play(hades)
+                            else -> startSetup(hades)
+                        }
+                    },
+                    enabled = !saving && !deleting && (!working || canCancel),
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = if (working) Color(0xFF302937) else SetupPurple,
+                        contentColor = if (working) Color.White else Color(0xFF1B0C2F),
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp).focusRequester(firstAction)
+                        .focusRing(RoundedCornerShape(14.dp)),
+                ) {
+                    if (!working) Icon(if (installed) Icons.Filled.PlayArrow else Icons.Filled.Download, null)
+                    Text("  $label", style = MaterialTheme.typography.titleMedium)
+                }
+                if (!working) jobs[actions.cloudKey(game)]?.let { saves ->
+                    Text(saves.error ?: saves.message.ifBlank { saves.label }, style = MaterialTheme.typography.bodySmall,
+                        color = if (saves.error == null) SetupPurple else MaterialTheme.colorScheme.error)
+                }
+                return@Column
             }
             installedRecipes.forEachIndexed { i, r ->
                 val saves = if (r.hadesAudio != null) jobs[actions.cloudKey(game)] else null
@@ -371,9 +416,10 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                 ) { Text("Open the Steam store page") }
             } else if (installedRecipes.isEmpty() && bestRecipe != null) {
                 val busy = jobs[actions.setupKey(bestRecipe)]?.running == true
-                val active = if (busy && bestRecipe.hadesAudio != null) {
+                val active = if (busy) {
                     jobs[actions.downloadKey(game)]?.takeIf { it.running }
                         ?: jobs[actions.apkKey(bestRecipe)]?.takeIf { it.running }
+                        ?: jobs[actions.dataKey(bestRecipe)]?.takeIf { it.running }
                 } else null
                 Button(
                     onClick = { startSetup(bestRecipe) },
@@ -409,7 +455,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
 
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (!game.isUnowned) key(tick) {
+            if (!game.isUnowned && hades == null) key(tick) {
                 // A private import uses a temporary read grant, even on the first install.
                 PermissionsCard(needsFileAccess = recipes.isEmpty() || recipes.any { it.data.mode != "private" })
             }
@@ -430,7 +476,8 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                 key(tick) {
                     RecipeCard(
                         game, r, actions, onSetUp = { startSetup(r) },
-                        onLaunch = { play(r) },
+                        onLaunch = if (r in installedRecipes) null else ({ play(r) }),
+                        setupInHeader = installedRecipes.isEmpty() && bestRecipe == r,
                         onPickBackup = { pickBackup(r, setUp = false) },
                         onPickFolder = { pickBackup(r, setUp = false, folder = true) },
                         onExtractIso = { pickBackup(r, setUp = false, fromIso = true) },
@@ -438,11 +485,17 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                     )
                 }
             }
-            if (recipes.isNotEmpty()) Text(
+            if (hades != null) {
+                HadesInstallation(
+                    hades, setup, jobs[actions.downloadKey(game)], jobs[actions.apkKey(hades)],
+                    installedRecipes.isNotEmpty(), s.files.isDownloaded(game), !saving && !deleting,
+                    onReinstall = { startSetup(hades) }, onUpdate = { startSetup(hades, true) },
+                )
+            } else if (recipes.isNotEmpty()) Text(
                 if (recipes.size == 1) "Installer" else "Installers",
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
             )
-            primaryRecipes.forEach { recipeCard(it) }
+            if (hades == null) primaryRecipes.forEach { recipeCard(it) }
             if (alternativeRecipes.isNotEmpty()) {
                 TextButton(onClick = { showAlternatives = !showAlternatives }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) {
                     Icon(if (showAlternatives) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
@@ -472,7 +525,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
             val bundles = if (recipes.any { it.unity != null }) s.unityBuilder.streamingDir(actions.folderName(game)) else null
             val hasDownload = s.files.dir(game).exists()
             val hasBundles = bundles?.exists() == true
-            if (hasDownload || hasBundles) {
+            if ((hasDownload || hasBundles) && !working) {
                 // A download or build still using the files: deleting under it would break both.
                 val busy = jobs[actions.downloadKey(game)]?.running == true ||
                     recipes.any { r -> listOf(actions.setupKey(r), actions.apkKey(r)).any { jobs[it]?.running == true } }
@@ -492,7 +545,6 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                                     ". Set up again to carry on from there, or delete it to free the space.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            Button(onClick = { confirmDelete = true }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) { Text("Delete it") }
                         }
                     }
                 }
@@ -512,14 +564,16 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { confirmDelete = true }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) { Text("Delete it") }
                                 TextButton(onClick = { s.files.keep(game); tick++ }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) { Text("Keep it") }
                             }
                         }
                     }
                 }
                 HorizontalDivider()
-                TextButton(enabled = !busy && !deleting, onClick = { confirmDelete = true }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) {
+                TextButton(enabled = !busy && !deleting, onClick = { confirmDelete = true }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp)),
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                        contentColor = if (hades != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+                    )) {
                     Text(
                         when {
                             deleting -> "Deleting…"
@@ -638,7 +692,7 @@ fun GameScreen(gameKey: String, actions: Actions, onBack: () -> Unit, onOpen: (S
             HintBar(
                 listOfNotNull(
                     "A" to "Select",
-                    ("Start" to "Play").takeIf { installedRecipes.isNotEmpty() },
+                    ("Start" to "Play").takeIf { installedRecipes.isNotEmpty() && !working && !saving },
                     "B" to "Back",
                 )
             )
@@ -727,7 +781,7 @@ private fun BackupCard(game: LibraryGame, hasRecipe: Boolean) {
 private fun missingPermissionIntent(ctx: Context, recipe: Recipe): Intent? {
     val s = PortHubApp.services
     val pkgUri = Uri.parse("package:${ctx.packageName}")
-    if (!s.installer.isInstalled(s.installer.knownPackage(recipe)) && !s.installer.canInstall()) {
+    if ((recipe.hadesAudio != null || !s.installer.isInstalled(s.installer.knownPackage(recipe))) && !s.installer.canInstall()) {
         return Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
     }
     val writesShared = recipe.needsGameFiles && recipe.data.mode !in listOf("saf", "private")
@@ -776,7 +830,8 @@ private fun RecipeCard(
     recipe: Recipe,
     actions: Actions,
     onSetUp: () -> Unit,
-    onLaunch: () -> Unit,
+    onLaunch: (() -> Unit)?,
+    setupInHeader: Boolean,
     onPickBackup: () -> Unit,
     onPickFolder: () -> Unit,
     onExtractIso: () -> Unit,
@@ -876,10 +931,10 @@ private fun RecipeCard(
             val busy = setupJob?.running == true
             val saving = recipe.hadesAudio != null && jobs[actions.cloudKey(game)]?.running == true
             val setUpEnabled = !gone && !busy && !saving && listOf(dlJob, apkJob, dataJob).none { it?.running == true }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (!setupInHeader) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 if (installed) {
-                    // Installed: playing is the point, so Launch leads and setting up again steps back.
-                    Button(onClick = onLaunch, enabled = !saving && (recipe.hadesAudio == null || !busy), modifier = Modifier.weight(1f).focusRing(RoundedCornerShape(24.dp))) {
+                    // Keep an alternative launch only if this recipe has no Play button in the header.
+                    if (onLaunch != null) Button(onClick = onLaunch, enabled = !saving && (recipe.hadesAudio == null || !busy), modifier = Modifier.weight(1f).focusRing(RoundedCornerShape(24.dp))) {
                         Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
                         Text(" Launch")
                     }
@@ -895,7 +950,7 @@ private fun RecipeCard(
                     Text("Cancel")
                 }
             }
-            if (setupJob != null) {
+            if (!setupInHeader && setupJob != null) {
                 val line = setupJob.error?.let { "Setup stopped: $it" } ?: setupJob.message
                 if (line.isNotBlank()) Text(
                     line,
@@ -907,7 +962,7 @@ private fun RecipeCard(
             // and for manual installs, where they're the way through.
             val stepActive = listOf(dlJob, apkJob, dataJob, isoJob).any { it != null && (it.running || it.error != null) }
             var showSteps by rememberSaveable(recipe.id) { mutableStateOf(false) }
-            val stepsOpen = showSteps || stepActive || SetupLevel.of(recipe, input) == SetupLevel.MANUAL
+            val stepsOpen = showSteps || (stepActive && !(setupInHeader && busy)) || SetupLevel.of(recipe, input) == SetupLevel.MANUAL
             TextButton(
                 onClick = { showSteps = !stepsOpen },
                 modifier = Modifier.focusRing(RoundedCornerShape(20.dp)),
@@ -1001,7 +1056,7 @@ private fun RecipeCard(
                 } else "Windows files from ${game.store.label}",
                 job = dlJob,
                 // Inside Set up the download has no handle of its own: stopping it stops the setup.
-                canCancel = true,
+                canCancel = !busy,
                 onCancel = { actions.cancel(game, recipe) },
                 button = when {
                     isBackup && s.backups.usedInPlace(game) -> "Check"
@@ -1028,7 +1083,7 @@ private fun RecipeCard(
                     else -> "With Unity's Android player, downloaded once from Unity"
                 },
                 job = apkJob,
-                canCancel = true,
+                canCancel = !busy,
                 onCancel = { actions.cancel(game, recipe) },
                 button = if (installed) "Build again" else "Build",
                 enabled = downloaded && s.installer.canInstall() && s.placer.hasAllFilesAccess(),

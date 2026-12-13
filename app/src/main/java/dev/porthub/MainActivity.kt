@@ -138,6 +138,8 @@ class MainActivity : ComponentActivity() {
                         services.backups.folders.value.isNotEmpty() || services.backups.files.value.isNotEmpty()
                     mutableStateOf(if (hasAccount) "library" else "accounts")
                 }
+                val hubState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                var home by rememberSaveable { mutableStateOf(true) }
                 val started = remember { mutableStateOf(false) }
                 val treeRequest by actions.treeRequest.collectAsStateWithLifecycle()
                 val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
@@ -228,7 +230,9 @@ class MainActivity : ComponentActivity() {
                         BackHandler { screen = "library" }
                         GameScreen(gameKey = screen.removePrefix("game:"), actions = actions, onBack = { screen = "library" }, onOpen = { screen = "game:$it" })
                     }
-                    else -> LibraryScreen(onOpen = { screen = "game:$it" }, onAccounts = { screen = "accounts" })
+                    else -> hubState.SaveableStateProvider("hub") {
+                        LibraryScreen(home, { home = it }, onOpen = { screen = "game:$it" }, onAccounts = { screen = "accounts" })
+                    }
                 }
             }
         }

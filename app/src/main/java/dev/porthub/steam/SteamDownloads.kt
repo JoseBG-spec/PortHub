@@ -49,7 +49,7 @@ class SteamDownloads(private val steam: SteamManager) {
         var failure: Throwable? = null
         val lastProgress = AtomicLong(System.currentTimeMillis())
         val lastUiUpdate = AtomicLong(0)
-        val started = System.currentTimeMillis()
+        val firstChunk = AtomicLong(0)
         steam.lastDownloadError = null
 
         fun report(force: Boolean = false, status: String? = null) {
@@ -59,8 +59,12 @@ class SteamDownloads(private val steam: SteamManager) {
             lastUiUpdate.set(now)
             val fraction = if (depotFraction.isEmpty()) 0f else depotFraction.values.average().toFloat()
             val mb = depotBytes.values.sum() / 1_048_576.0
-            val secs = (now - started) / 1000.0
-            val line = status ?: if (mb > 0) "%.0f MB · %.1f MB/s".format(mb, if (secs > 0) mb / secs else 0.0) else "Preparing…"
+            val secs = (now - firstChunk.get()) / 1000.0
+            val line = when {
+                mb <= 0 -> status ?: "Preparing download…"
+                firstChunk.get() == 0L || secs < 1 -> "%.0f MiB downloaded".format(mb)
+                else -> "%.0f MiB · %.1f MiB/s".format(mb, mb / secs)
+            }
             onProgress(fraction.coerceIn(0f, 1f), line)
         }
 
@@ -73,6 +77,7 @@ class SteamDownloads(private val steam: SteamManager) {
             }
 
             override fun onChunkCompleted(depotId: Int, depotPercentComplete: Float, compressedBytes: Long, uncompressedBytes: Long) {
+                firstChunk.compareAndSet(0L, System.currentTimeMillis())
                 depotFraction[depotId] = asFraction(depotPercentComplete)
                 depotBytes[depotId] = compressedBytes
                 report()
@@ -152,8 +157,11 @@ class SteamDownloads(private val steam: SteamManager) {
         val retrySeconds = depotRetrySeconds(attempt, failure?.message, depotBytes.isNotEmpty())
         if (retrySeconds != null) {
             Log.w(TAG, "no depot list on attempt $attempt, asking Steam again", failure)
-            onProgress(0f, "Waiting for Steam’s file list. Attempt ${attempt + 1} of $DEPOT_LIST_ATTEMPTS in ${retrySeconds}s.")
-            delay(retrySeconds * 1000L)
+            for (seconds in retrySeconds downTo 1) {
+                onProgress(0f, "Waiting for Steam · Retry in ${seconds}s")
+                delay(1000L)
+            }
+            onProgress(0f, "Checking Steam files · Attempt ${attempt + 1} of $DEPOT_LIST_ATTEMPTS")
             lastProgress.set(System.currentTimeMillis())
             continue
         }

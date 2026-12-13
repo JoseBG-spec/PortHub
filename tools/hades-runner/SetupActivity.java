@@ -6,6 +6,9 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.TextView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.content.res.ColorStateList;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -14,19 +17,46 @@ import java.util.concurrent.Executors;
 public final class SetupActivity extends Activity {
     private static final java.util.concurrent.Executor IO = Executors.newSingleThreadExecutor();
     private TextView message;
+    private ProgressBar bar;
+    private long lastUpdate;
     private static native boolean driverReady();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setBackgroundColor(0xff111016);
+        int inset = getResources().getDisplayMetrics().widthPixels / 7;
+        panel.setPadding(inset, 0, inset, 0);
+        TextView title = new TextView(this);
+        title.setText("Hades");
+        title.setTextSize(28);
+        title.setTextColor(0xfffaf7ff);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(ColorStateList.valueOf(0xffc199ff));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xff40364f));
+        bar.setMax(1000);
+        bar.setIndeterminate(true);
+        float density = getResources().getDisplayMetrics().density;
+        LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, (int)(10 * density));
+        track.setMargins(0, (int)(20 * density), 0, (int)(14 * density));
+        panel.addView(bar, track);
         message = new TextView(this);
         message.setGravity(Gravity.CENTER);
-        message.setText("Preparing Hades…");
-        setContentView(message);
+        message.setTextColor(0xffdfd3f7);
+        message.setTextSize(16);
+        message.setText("Starting Hades…");
+        panel.addView(message);
+        setContentView(panel);
         IO.execute(() -> {
             try {
                 System.loadLibrary("hadesprobe");
                 if (!driverReady()) {
-                    runOnUiThread(() -> message.setText("Hades could not start the Vulkan 1.1 graphics driver. Check for a system update. This device may be unsupported."));
+                    fail("Hades could not start the Vulkan 1.1 graphics driver. Check for a system update. This device may be unsupported.");
                     return;
                 }
                 prepare();
@@ -37,13 +67,20 @@ public final class SetupActivity extends Activity {
                 });
             } catch (UnsatisfiedLinkError e) {
                 android.util.Log.e("Hades", "Runner unavailable", e);
-                runOnUiThread(() -> message.setText("This device could not load the ARM64 Hades runner."));
+                fail("This device could not load the ARM64 Hades runner.");
             } catch (SecurityException e) {
-                runOnUiThread(() -> message.setText("Open Hades from PortHub to finish importing the game files."));
+                fail("Open Hades from PortHub to finish importing the game files.");
             } catch (Exception e) {
                 android.util.Log.e("Hades", "Setup failed", e);
-                runOnUiThread(() -> message.setText("Could not prepare Hades. Check available storage and run Set up in PortHub again."));
+                fail("Could not prepare Hades. Check available storage and choose Update from Steam in PortHub.");
             }
+        });
+    }
+
+    private void fail(String reason) {
+        runOnUiThread(() -> {
+            bar.setVisibility(android.view.View.GONE);
+            message.setText(reason);
         });
     }
 
@@ -72,8 +109,16 @@ public final class SetupActivity extends Activity {
             InputStream in = getContentResolver().openInputStream(uri.build());
             if (in == null) throw new IOException("Download unavailable");
             return in;
-        }, (done, count) -> {
-            if (done % 10 == 0) runOnUiThread(() -> message.setText("Preparing Hades   " + done + " / " + count));
+        }, (done, count, bytes, total) -> {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (done != count && now - lastUpdate < 120) return;
+            lastUpdate = now;
+            int value = done == count ? 1000 : (int)(1000.0 * bytes / Math.max(1L, total));
+            runOnUiThread(() -> {
+                bar.setIndeterminate(false);
+                bar.setProgress(value);
+                message.setText("Preparing game files   ·   " + value / 10 + "%\n" + done + " of " + count + " files checked");
+            });
         });
         if (!prefs.edit().putLong("installed", build).commit()) throw new IOException("Cannot save setup status");
     }

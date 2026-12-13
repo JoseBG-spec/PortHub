@@ -14,6 +14,7 @@ data class JobState(
     val error: String? = null,
     /** Shows a Cancel button while running (see [Jobs.attach]). */
     val cancellable: Boolean = false,
+    val setupStep: Int = 0,
 )
 
 class Jobs {

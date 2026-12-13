@@ -20,12 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -72,12 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -117,7 +112,7 @@ import kotlinx.coroutines.withContext
  * which need the console copy. [recipes]: how many of them are hand-written. [level]: the best [SetupLevel] among them.
  * [selfBuilt]: "unavailable" recipes (an APK the player builds themselves) whose app is installed; they count as ports.
  */
-private data class LibRow(
+internal data class LibRow(
     val game: LibraryGame,
     val ports: Int,
     val recipes: Int,
@@ -127,7 +122,7 @@ private data class LibRow(
 )
 
 /** A row plus what changes without the library changing: installed ports and play history. */
-private data class Shown(val row: LibRow, val installed: Boolean, val played: Long, val added: Long) {
+internal data class Shown(val row: LibRow, val installed: Boolean, val played: Long, val added: Long) {
     val game get() = row.game
 }
 
@@ -149,7 +144,7 @@ private object LibraryFilters {
     /** Console filter inside the Consoles tab ("n64", "switch"), or null for all. */
     val system = mutableStateOf<String?>(null)
     /** View and sort are remembered across launches (see [load]). */
-    val view = mutableStateOf(LibView.GRID)
+    val view = mutableStateOf(LibView.COVERS)
     val sort = mutableStateOf(LibSort.SETUP)
     private var loaded = false
 
@@ -177,7 +172,7 @@ private object LibraryFilters {
         if (loaded) return
         loaded = true
         val p = ctx.getSharedPreferences("library_ui", Context.MODE_PRIVATE)
-        view.value = runCatching { LibView.valueOf(p.getString("view", null)!!) }.getOrDefault(LibView.GRID)
+        view.value = runCatching { LibView.valueOf(p.getString("view", null)!!) }.getOrDefault(LibView.COVERS)
         sort.value = runCatching { LibSort.valueOf(p.getString("sort", null)!!) }.getOrDefault(LibSort.SETUP)
     }
 
@@ -187,18 +182,14 @@ private object LibraryFilters {
     }
 }
 
-/** How recent "New" is. */
-private const val NEW_DAYS = 30L
-
 @Composable
-fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
+fun LibraryScreen(home: Boolean, setHome: (Boolean) -> Unit, onOpen: (String) -> Unit, onAccounts: () -> Unit) {
     val s = PortHubApp.services
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     LibraryFilters.load(ctx)
     val owned by s.library.collectAsStateWithLifecycle()
     val unowned by s.unowned.collectAsStateWithLifecycle()
-    val showUnowned by s.showUnowned.collectAsStateWithLifecycle()
     // Games you don't own (greyed out) only while the filter is on; empty otherwise.
     val library = remember(owned, unowned) { if (unowned.isEmpty()) owned else owned + unowned }
     val loading by s.libraryLoading.collectAsStateWithLifecycle()
@@ -210,18 +201,16 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
     var storeFilter by LibraryFilters.store
     var query by LibraryFilters.query
     var systemFilter by LibraryFilters.system
-    var view by LibraryFilters.view
-    var sort by LibraryFilters.sort
-    var viewMenu by remember { mutableStateOf(false) }
-    var filterMenu by remember { mutableStateOf(false) }
-    var searching by remember { mutableStateOf(query.isNotEmpty()) }
-    val searchFocus = remember { FocusRequester() }
-    var jumpLetter by remember { mutableStateOf<Char?>(null) }
-    // A finger on the letter strip: the big letter stays up until it lifts.
-    var scrubbing by remember { mutableStateOf(false) }
-
+    val sort by LibraryFilters.sort
     // Phones in portrait: the sort name folds to its icon.
-    val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val rail = config.screenWidthDp >= 650 && config.screenWidthDp > config.screenHeightDp
+    val narrow = config.screenWidthDp < 780
+    var menu by remember(rail) { mutableStateOf(false) }
+    val navFocus = remember { FocusRequester() }
+    fun menuAction() {
+        if (rail) navFocus.requestFocus() else menu = true
+    }
 
     // Bumped on resume: a port installed or launched while away changes the Installed filter and Continue row.
     var tick by remember { mutableIntStateOf(0) }
@@ -259,50 +248,109 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
         }
     }
     val stores = remember(library) { library.map { it.store }.distinct().sorted() }
-    val tabs: List<Store?> = listOf(null) + stores
+    val tabs: List<Store?> = listOf(null) + (stores + Store.BACKUP).distinct()
     val systems = remember(library) {
         val present = library.filter { it.store == Store.BACKUP }.mapNotNull { it.meta["system"] }.toSet()
         Systems.all.map { it.code }.filter { it in present }
     }
-    val setupOrder = compareBy<Shown> { it.row.level?.ordinal ?: Int.MAX_VALUE }
-        .thenByDescending { it.row.recipes }.thenByDescending { it.row.ports }.thenBy { it.game.name.lowercase() }
-    val filtered = withState
-        .filter { storeFilter == null || it.game.store == storeFilter }
-        // Ports without a backup yet only show in the Consoles tab.
-        .filter { !it.game.isPlaceholder || storeFilter == Store.BACKUP }
-        .filter { storeFilter != Store.BACKUP || systemFilter == null || it.game.meta["system"] == systemFilter }
-        .filter { !onlyPorts || it.row.ports > 0 }
-        .filter { !onlyInstalled || it.installed }
-        .filter { levelFilter == null || it.row.level == levelFilter }
-    val shown = filtered
-        .filter { query.isBlank() || it.game.name.contains(query, ignoreCase = true) }
-        .sortedWith(
-            when (sort) {
-                LibSort.SETUP -> setupOrder
-                LibSort.NAME -> compareBy { sortName(it.game.name) }
-                LibSort.PLAYED -> compareByDescending<Shown> { it.played }.then(setupOrder)
-                LibSort.ADDED -> compareByDescending<Shown> { it.added }.thenBy { it.game.name.lowercase() }
+    val shown = remember(home, withState, storeFilter, systemFilter, onlyPorts, onlyInstalled, levelFilter, query, sort) {
+        if (home) return@remember emptyList<Shown>()
+        val setupOrder = compareBy<Shown> { it.row.level?.ordinal ?: Int.MAX_VALUE }
+            .thenByDescending { it.row.recipes }.thenByDescending { it.row.ports }.thenBy { it.game.name.lowercase() }
+        val filtered = withState
+            .filter { storeFilter == null || it.game.store == storeFilter }
+            // Ports without a backup yet only show in the Consoles tab.
+            .filter { !it.game.isPlaceholder || storeFilter == Store.BACKUP }
+            .filter { storeFilter != Store.BACKUP || systemFilter == null || it.game.meta["system"] == systemFilter }
+            .filter { !onlyPorts || it.row.ports > 0 }
+            .filter { !onlyInstalled || it.installed }
+            .filter { levelFilter == null || it.row.level == levelFilter }
+        filtered
+            .filter { query.isBlank() || it.game.name.contains(query, ignoreCase = true) }
+            .sortedWith(
+                when (sort) {
+                    LibSort.SETUP -> setupOrder
+                    LibSort.NAME -> compareBy { sortName(it.game.name) }
+                    LibSort.PLAYED -> compareByDescending<Shown> { it.played }.then(setupOrder)
+                    LibSort.ADDED -> compareByDescending<Shown> { it.added }.thenBy { it.game.name.lowercase() }
+                }
+            )
+    }
+    var destinationId by remember { mutableIntStateOf(0) }
+    fun browse(store: Store?, installed: Boolean) {
+        destinationId++
+        menu = false
+        query = ""
+        levelFilter = null
+        systemFilter = null
+        onlyPorts = (store == null && !installed) || store == Store.BACKUP
+        onlyInstalled = installed
+        storeFilter = store
+        LibraryFilters.gridStates.clear()
+        scope.launch { LibraryFilters.carouselState.scrollToItem(0) }
+        setHome(false)
+    }
+    val selected = when {
+        home -> "Home"
+        onlyInstalled -> "Installed"
+        storeFilter == Store.BACKUP -> "Consoles"
+        else -> "Library"
+    }
+    BackHandler(!home) {
+        setHome(true)
+    }
+    HubLayout(rail, menu, selected, navFocus, ::menuAction, { menu = false }, { destination ->
+        menu = false
+        when (destination) {
+            "Home" -> setHome(true)
+            "Installed" -> browse(null, true)
+            "Consoles" -> browse(Store.BACKUP, false)
+            "Accounts" -> onAccounts()
+            else -> browse(null, false)
+        }
+    }) {
+        if (home) {
+            HomeScreen(withState, loading, rail, ::menuAction, onOpen, { browse(it, false) }, onAccounts)
+        } else {
+            androidx.compose.runtime.key(destinationId) {
+                LibraryContent(narrow, rail, ::menuAction, selected, shown, tabs, systems, loading, rows, catalogPorts.size, onOpen)
             }
-        )
-    // Continue and New rows: only on the plain library, not while searching.
-    val now = System.currentTimeMillis()
-    val showSections = query.isBlank() && view != LibView.CAROUSEL
-    val continueRow = if (showSections) filtered.filter { it.played > 0 }.sortedByDescending { it.played }.take(12) else emptyList()
-    val newRow = if (showSections) filtered.filter { !it.game.isUnowned && it.added > 0 && now - it.added < NEW_DAYS * 86_400_000L }
-        .sortedByDescending { it.added }.take(12) else emptyList()
-    // Installed ports not launched from PortHub yet: one press from playing.
-    val readyRow = if (showSections) filtered.filter { !it.game.isUnowned && it.installed && it.played == 0L }
-        .sortedWith(compareByDescending<Shown> { it.added }.thenBy { it.game.name.lowercase() }).take(12) else emptyList()
+        }
+    }
+}
 
+@Composable
+private fun LibraryContent(
+    narrow: Boolean, rail: Boolean, menuAction: () -> Unit, selected: String,
+    shown: List<Shown>, tabs: List<Store?>, systems: List<String>, loading: Boolean,
+    rows: List<LibRow>, catalogCount: Int, onOpen: (String) -> Unit,
+) {
+    val s = PortHubApp.services
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val showUnowned by s.showUnowned.collectAsStateWithLifecycle()
+    var onlyPorts by LibraryFilters.onlyPorts
+    var onlyInstalled by LibraryFilters.onlyInstalled
+    var levelFilter by LibraryFilters.level
+    var storeFilter by LibraryFilters.store
+    var query by LibraryFilters.query
+    var systemFilter by LibraryFilters.system
+    var view by LibraryFilters.view
+    var sort by LibraryFilters.sort
+    var viewMenu by remember { mutableStateOf(false) }
+    var filterMenu by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(query.isNotEmpty()) }
+
+    val searchFocus = remember { FocusRequester() }
+    var jumpLetter by remember { mutableStateOf<Char?>(null) }
+    var scrubbing by remember { mutableStateOf(false) }
     val gridState = LibraryFilters.gridStates.getOrPut(view) { LazyGridState() }
     val carouselState = LibraryFilters.carouselState
-    // Grid items before the first game: each section is a title and a row.
-    val headerItems = listOf(continueRow, readyRow, newRow).sumOf { if (it.isNotEmpty()) 2L else 0L }.toInt() + (if (showSections) 1 else 0)
 
     fun scrollToGame(index: Int, focusId: String?) {
         scope.launch {
             if (view == LibView.CAROUSEL) carouselState.scrollToItem(index.coerceAtLeast(0))
-            else gridState.scrollToItem((index + headerItems).coerceAtLeast(0))
+            else gridState.scrollToItem(index.coerceAtLeast(0))
             LibraryFilters.focus(focusId)
         }
     }
@@ -346,8 +394,8 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
     // Back from a game: land on the card that opened it. First visit: the first card.
     LaunchedEffect(shown.isNotEmpty()) {
         if (shown.isEmpty()) return@LaunchedEffect
-        LibraryFilters.focus(LibraryFilters.returnFocus
-            ?: (continueRow.firstOrNull()?.let { "c:" + it.game.key } ?: "g:" + shown.first().game.key))
+        val visible = if (view == LibView.CAROUSEL) carouselState.firstVisibleItemIndex else gridState.firstVisibleItemIndex
+        LibraryFilters.focus(LibraryFilters.returnFocus ?: ("g:" + shown[visible.coerceIn(shown.indices)].game.key))
         LibraryFilters.returnFocus = null
     }
     // A new tab, sort, view or filter: back to the top, on the first card.
@@ -357,18 +405,24 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
         LibraryFilters.save(ctx)
         if (view == LibView.CAROUSEL) carouselState.scrollToItem(0) else gridState.scrollToItem(0)
         val first = currentShown.firstOrNull() ?: return@LaunchedEffect
-        LibraryFilters.focus(continueRow.firstOrNull()?.let { "c:" + it.game.key } ?: ("g:" + first.game.key))
+        LibraryFilters.focus(("g:" + first.game.key))
     }
     LaunchedEffect(Unit) { Gamepad.triggers.collect { jump(it) } }
     LaunchedEffect(jumpLetter, scrubbing) { if (jumpLetter != null && !scrubbing) { delay(700); jumpLetter = null } }
     val rootFocus = remember { FocusRequester() }
     // Hold focus on the screen only when no card could take it (opened by touch): see dpadEntry.
     LaunchedEffect(Unit) { delay(400); if (LibraryFilters.focused.value == null) runCatching { rootFocus.requestFocus() } }
+    fun closeSearch() {
+        query = ""
+        searching = false
+        scrollToGame(0, currentShown.firstOrNull()?.let { "g:" + it.game.key })
+    }
+    BackHandler(searching) { closeSearch() }
     LaunchedEffect(searching) { if (searching) runCatching { searchFocus.requestFocus() } }
 
     Surface(color = MaterialTheme.colorScheme.background) {
         Column(
-            Modifier.fillMaxSize().statusBarsPadding().dpadEntry(rootFocus) {
+            Modifier.fillMaxSize().dpadEntry(rootFocus) {
                 LibraryFilters.focus(LibraryFilters.lastRequested ?: currentShown.firstOrNull()?.let { "g:" + it.game.key })
             }.onPreviewKeyEvent { e ->
                 when (Gamepad.button(e)) {
@@ -383,41 +437,26 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
                 }
             },
         ) {
-            // ---- One compact bar: tabs on the left, search / view / filters / refresh / accounts on the right.
-            Row(
-                Modifier.fillMaxWidth().height(52.dp).padding(start = 8.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // The tabs take what's left and scroll sideways, so the buttons on the right never fall off a phone.
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (tabs.size > 2) KeyHint("L1", Modifier.padding(end = 2.dp))
-                    tabs.forEach { st ->
-                        val selected = storeFilter == st
-                        TabLabel(
-                            label = st?.label ?: "All",
-                            selected = selected,
-                            onClick = { storeFilter = st },
-                        )
-                    }
-                    if (tabs.size > 2) KeyHint("R1", Modifier.padding(start = 2.dp))
+            Row(Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!rail) IconButton(onClick = menuAction, modifier = Modifier.focusRing(CircleShape)) {
+                    Icon(Icons.Default.Menu, "Navigation")
                 }
                 if (searching) {
                     SearchField(
                         query, { query = it }, searchFocus,
-                        onClose = { query = ""; searching = false },
-                        modifier = Modifier.width(if (narrow) 170.dp else 220.dp),
+                        onClose = ::closeSearch,
+                        modifier = Modifier.weight(1f),
                     )
                 } else {
+                    Text(selected, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge, maxLines = 1)
                     IconButton(onClick = { searching = true }, modifier = Modifier.focusRing(CircleShape)) {
                         Icon(Icons.Default.Search, "Search (Y)")
                     }
                 }
                 Box {
                     TextButton(onClick = { viewMenu = true }, modifier = Modifier.focusRing(RoundedCornerShape(20.dp))) {
-                        Icon(view.icon(), null, Modifier.size(20.dp))
+                        Icon(view.icon(), "View and sort", Modifier.size(20.dp))
                         if (!narrow) Text(" ${sort.label}", maxLines = 1)
                         KeyHint("X", Modifier.padding(start = 6.dp))
                     }
@@ -466,7 +505,16 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
                     }
                 }
                 IconButton(onClick = s::refreshAll, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Default.Refresh, "Refresh") }
-                IconButton(onClick = onAccounts, modifier = Modifier.focusRing(CircleShape)) { Icon(Icons.Default.AccountCircle, "Accounts") }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (tabs.size > 2) KeyHint("L1")
+                tabs.forEach { st ->
+                    val active = storeFilter == st
+                    val title = st?.label ?: if (onlyPorts && !onlyInstalled) "All ports" else "All"
+                    TabLabel(if (active) "$title (${shown.size})" else title, active) { storeFilter = st }
+                }
+                if (tabs.size > 2) KeyHint("R1")
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             else Spacer(Modifier.height(2.dp))
@@ -479,7 +527,7 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
                 levelFilter?.let { append(" · ${it.label}") }
                 if (query.isNotBlank()) append(" matching \"$query\"")
                 if (storeFilter == null && !onlyInstalled && levelFilter == null && query.isBlank()) {
-                    append(" · ${rows.count { !it.game.isPlaceholder && !it.game.isUnowned }} owned · ${catalogPorts.size} ports in catalog")
+                    append(" · ${rows.count { !it.game.isPlaceholder && !it.game.isUnowned }} owned · ${catalogCount} ports in catalog")
                 }
             }
 
@@ -512,33 +560,13 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
                             LibView.GRID -> GridCells.Adaptive(150.dp)
                             LibView.LIST -> GridCells.Adaptive(400.dp)
                             LibView.COMPACT -> GridCells.Adaptive(270.dp)
-                            else -> GridCells.Adaptive(105.dp)
+                            else -> GridCells.Adaptive(if (narrow) 90.dp else 114.dp)
                         },
                         contentPadding = PaddingValues(start = 12.dp, end = if (sort == LibSort.NAME) 44.dp else 12.dp, top = 4.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (view == LibView.COMPACT) 6.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(if (view == LibView.COMPACT) 4.dp else 10.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        fun section(title: String, list: List<Shown>, prefix: String) {
-                            if (list.isEmpty()) return
-                            item(span = { GridItemSpan(maxLineSpan) }, contentType = "title") { SectionTitle(title) }
-                            item(span = { GridItemSpan(maxLineSpan) }, contentType = "row") {
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    contentPadding = PaddingValues(vertical = 4.dp),
-                                ) {
-                                    itemsIndexed(list, key = { _, r -> prefix + r.game.key }) { _, r ->
-                                        GridCard(r, prefix + r.game.key, Modifier.width(220.dp), open, showPlayed = prefix == "c:")
-                                    }
-                                }
-                            }
-                        }
-                        section("Continue", continueRow, "c:")
-                        section("Ready to play", readyRow, "r:")
-                        section("New", newRow, "n:")
-                        if (showSections) item(span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
-                            SectionTitle(if (storeFilter == null) "All games" else storeFilter!!.label, summary)
-                        }
                         items(shown.size, key = { "g:" + shown[it].game.key }, contentType = { view.name }) { i ->
                             val r = shown[i]
                             val id = "g:" + r.game.key
@@ -571,8 +599,8 @@ fun LibraryScreen(onOpen: (String) -> Unit, onAccounts: () -> Unit) {
                 }
             }
             HintBar(
-                listOf(
-                    "A" to "Open",
+                if (narrow) listOf("Start" to "Menu", "Y" to "Search", "X" to "View", "Select" to "Filters") else listOf(
+                    "Start" to "Menu", "A" to "Open",
                     "L2/R2" to if (sort == LibSort.NAME) "Letter" else "Page",
                     "Y" to "Search",
                     "X" to "View & sort",
@@ -615,26 +643,13 @@ private fun LibView.icon() = when (this) {
 
 @Composable
 private fun TabLabel(label: String, selected: Boolean, onClick: () -> Unit) {
-    val underline = MaterialTheme.colorScheme.primary
-    Text(
-        label,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.clip(RoundedCornerShape(8.dp)).focusRing(RoundedCornerShape(8.dp), width = 2.dp)
-            .clickable(onClick = onClick)
-            // Drawn behind rather than laid out, so the tab is as tall above its text as below it.
-            .drawBehind {
-                if (selected) {
-                    val w = 24.dp.toPx(); val h = 3.dp.toPx()
-                    drawRoundRect(
-                        underline, topLeft = Offset((size.width - w) / 2, size.height - h - 2.dp.toPx()),
-                        size = Size(w, h), cornerRadius = CornerRadius(h / 2),
-                    )
-                }
-            }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-    )
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
+    Text(label, style = MaterialTheme.typography.titleSmall,
+        color = if (selected) colors.onPrimary else colors.onSurface,
+        modifier = Modifier.focusRing(shape).padding(3.dp).clip(shape)
+            .background(if (selected) colors.primary else colors.surfaceVariant)
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp))
 }
 
 @Composable
@@ -670,17 +685,6 @@ private fun CheckItem(text: String, checked: Boolean, onClick: () -> Unit) = Dro
     trailingIcon = { if (checked) Icon(Icons.Default.Check, null) },
     onClick = onClick,
 )
-
-@Composable
-private fun SectionTitle(title: String, detail: String? = null) {
-    Row(Modifier.padding(top = 6.dp, start = 2.dp), verticalAlignment = Alignment.Bottom) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        detail?.let {
-            Text("  $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
 
 /**
  * A–Z down the right edge when sorted by name: tap a letter, or drag along the strip to scrub through the alphabet
@@ -768,7 +772,7 @@ private fun levelColor(r: Shown) =
     if (r.row.level == SetupLevel.ONE_CLICK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
 
 /** "Played today" / "Played 3 days ago". */
-private fun playedAgo(t: Long): String {
+internal fun playedAgo(t: Long): String {
     val days = ((System.currentTimeMillis() - t) / 86_400_000L).toInt()
     return when {
         days <= 0 -> "Played today"
@@ -936,7 +940,7 @@ private fun CoverCard(r: Shown, id: String, open: (String, String) -> Unit) {
             .clip(RoundedCornerShape(10.dp)).clickable { open(id, r.game.key) }.greyedOut(r.game.isUnowned),
     ) {
         Box {
-            PortraitCover(r.game, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)))
+            PortraitCover(r.game, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)))
             StoreBadge(r.game.store, Modifier.padding(4.dp), r.game.badge, small = true)
             if (r.installed) InstalledMark(Modifier.align(Alignment.TopEnd).padding(4.dp))
             JobStrip(r, Modifier.align(Alignment.BottomCenter), compact = true)

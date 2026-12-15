@@ -226,6 +226,18 @@ Bomb Rush Cyberfunk (Steam app 1353230) is a Windows build of Unity 2021.3.20f1 
 
 **Known gaps:** the instanced variants and the storage-buffer variants of `Particles/Standard` and the post-processing debug shaders are still untranslated. Materials no longer ask for the first, and GLES 3.0 never picks the second. Scripts that call `Graphics.DrawMeshInstanced` would still miss them. To test with adb, send buttons with `input gamepad keyevent`: plain `input keyevent` arrives as a new controller rather than as a button press.
 
+## Darkwood (Linux, Unity 2021)
+
+Darkwood 1.4.2 (recipe `darkwood-unity`) is a Unity 2021.3.30f1 Mono game. The Linux depot (274523) suits the runner well:
+- **Class libraries:** Linux builds already have Linux Mono libraries, so no Editor download is needed. Their `MonoBleedingEdge/etc` is inside the data folder.
+- **Shaders:** they include Vulkan programs, so `BuildSettings.m_GraphicsAPIs=21` (Vulkan) is enough and nothing is converted. Most textures are DXT, so the GPU has to support BC textures in Vulkan (Adreno does).
+- **Size:** the game streams 4.1 GB from `.resS` and `.resource` files, too much for an APK. With `streamsInShared`, the patcher's `streams` command copies them to `Internal storage/PortHub/Darkwood/Data` and writes their full paths into the Texture2D, AudioClip, VideoClip and similar objects that use them. Files over 1.9 GB are split between objects, so offsets stay under 2 GB in the 32-bit player. With `PREP_STREAMS=1`, `prepare` leaves these files in the game folder and `streams` reads them from there (its fourth argument); a rebuild keeps the parts that are already stored.
+- **Frame rate:** Android players run at 30 fps unless the game sets a target. `frameRate` (`PATCH_FPS`) sets one wherever the game sets its vsync option.
+- **Gamepad:** the game switches between gamepad and keyboard prompts by what was used last, and Unity's Android player also reports Start as Return and the shoulders as Shift. `noPadKeyboardKeys` (`PATCH_PADKEYS`) makes Rewired see no keyboard keys while a gamepad button is down; `noPadFallbackKeys` drops Android's own.
+- **Memory:** on devices with 6 GB or more the game stops unloading textures and sounds, which is risky in a 32-bit process. `gameArgs` (`PATCH_ARGS`) passes its own `-forceTexUnload -forceAudioUnload` options.
+
+The videos are VP8 and play in Unity's software decoder. The log's "Could not find material Hidden/VideoDecodeAndroid" doesn't affect them.
+
 ## Ori and the Blind Forest: Definitive Edition (Windows, Unity 5.3)
 
 Ori DE (Steam app 387290) is a Windows build of Unity 5.3.2f1 (Mono, .NET 2.0 profile). Its 8.9 GB of data is too big for an APK, and Unity 5's player differs from 2017's in several ways. The `ori-de-unity` recipe does all of the following on the device.

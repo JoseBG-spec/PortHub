@@ -1,11 +1,12 @@
 ﻿// Patches a Unity Mono game's managed assemblies so the Linux build runs on Unity's Android player.
 // usage: patcher survey <ManagedDir>
-//        env: PATCH_STREAMING=<dir> (required for asset bundles), PATCH_PERSISTENT=<dir> (saves), diagnostics PATCH_NO_OCCLUSION, PATCH_NO_STENCIL,
+//        env: PATCH_STREAMING=<dir> (required for asset bundles), PATCH_PERSISTENT=<dir> (saves), PATCH_FPS=<n> (frame rate target), PATCH_PADKEYS=1 (no keyboard keys from pad buttons), PATCH_ARGS="<game options>", diagnostics PATCH_NO_OCCLUSION, PATCH_NO_STENCIL,
 //             PATCH_KEYLOG, PATCH_TRACE[_ALL]; add-ons PATCH_AKPLAYER=<dll>, PATCH_ANDROID_INPUT=<dll>, PATCH_REPLACE=<dll>[,<dll>]
 //        patcher patch <SrcManagedDir> <DstManagedDir> <nativeLib1,nativeLib2,...>
 //        patcher prepare <GameData> <UnityAndroidSupport> <OutAssets> [<ClassLibs>]
 //        patcher prepare-il2cpp <GameData> <UnityAndroidSupport> <OutAssets>   (Windows IL2CPP builds, for the IL2CPP loader)
 //        patcher settings <globalgamemanagers> key=value ...   (AudioManager.key / BuildSettings.key for those)
+//        patcher streams <bin/Data> <out dir> <dir on the device>   (moves .resS/.resource data out of the APK; Unity 2021)
 //        patcher libunity <in libunity.so> <out libunity.so>
 //        patcher gles3 <shaderxlat> <work dir> <serialized file>...   (OpenGL ES 3 shaders for D3D11-only Unity 5.3, 2020.3, 2021 and 2022 shaders)
 //        patcher roundtrip <layouts.json> <serialized file>...   (check: re-writes every object with a layout)
@@ -19,6 +20,7 @@ switch (mode)
     case "prepare-il2cpp": Prep.PrepareIl2cpp(args[1], args[2], args[3]); return;
     case "settings": Prep.Settings(args[1], args.Skip(2)); return;
     case "libunity": Prep.Libunity(args[1], args[2]); return;
+    case "streams": Streams.Move(args[1], args[2], args[3], args.Length > 4 ? args[4] : null); return;
     case "gles3": Gles3.Run(args[1], args[2], args.Skip(3)); return;
     case "dumpgles": Gles3.Dump(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : 6); return;
     case "roundtrip": Prep.Roundtrip(args[1], args.Skip(2)); return;
@@ -174,18 +176,22 @@ if (mode == "patch")
                     if (dp != null && i.Operand is MethodReference cr && cr.DeclaringType.FullName == "System.Environment" && cr.Name == "get_CurrentDirectory")
                     { i.OpCode = OpCodes.Ldstr; i.Operand = dp; cmdFixed++; continue; }
                     if (i.Operand is not MethodReference r || r.DeclaringType.FullName != "System.Environment") continue;
-                    if (r.Name == "get_CommandLine") { i.OpCode = OpCodes.Ldstr; i.Operand = exeName; cmdFixed++; }
+                    // PATCH_ARGS="-opt -opt": launch options the game reads from its own command line (Darkwood: -forceTexUnload).
+                    var gameArgs = (Environment.GetEnvironmentVariable("PATCH_ARGS") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (r.Name == "get_CommandLine") { i.OpCode = OpCodes.Ldstr; i.Operand = string.Join(" ", gameArgs.Prepend(exeName)); cmdFixed++; }
                     else if (r.Name == "GetCommandLineArgs")
                     {
-                        // new string[] { exeName }
-                        var strT = mod.TypeSystem.String;
-                        i.OpCode = OpCodes.Ldc_I4_1; i.Operand = null;
-                        var a1 = il.Create(OpCodes.Newarr, strT);
-                        var a2 = il.Create(OpCodes.Dup);
-                        var a3 = il.Create(OpCodes.Ldc_I4_0);
-                        var a4 = il.Create(OpCodes.Ldstr, exeName);
-                        var a5 = il.Create(OpCodes.Stelem_Ref);
-                        il.InsertAfter(i, a5); il.InsertAfter(i, a4); il.InsertAfter(i, a3); il.InsertAfter(i, a2); il.InsertAfter(i, a1);
+                        // new string[] { exeName, args... }
+                        i.OpCode = OpCodes.Ldc_I4; i.Operand = 1 + gameArgs.Length;
+                        var at = i;
+                        void Add(Instruction x) { il.InsertAfter(at, x); at = x; }
+                        Add(il.Create(OpCodes.Newarr, mod.TypeSystem.String));
+                        int k = 0;
+                        foreach (var arg in gameArgs.Prepend(exeName))
+                        {
+                            Add(il.Create(OpCodes.Dup)); Add(il.Create(OpCodes.Ldc_I4, k++));
+                            Add(il.Create(OpCodes.Ldstr, arg)); Add(il.Create(OpCodes.Stelem_Ref));
+                        }
                         cmdFixed++;
                     }
                 }
@@ -703,12 +709,14 @@ static int Shims(ModuleDefinition mod)
     var getRes = FindCall("UnityEngine.Screen", "get_resolutions");
     var getSetRes = FindCall("UnityEngine.Screen", "SetResolution");
     var getCurRes = FindCall("UnityEngine.Screen", "get_currentResolution");
-    if (getTypes == null && getRes == null && getSetRes == null && getCurRes == null) return 0;
+    bool padKeys = Environment.GetEnvironmentVariable("PATCH_PADKEYS") == "1" && (FindCall("UnityEngine.Input", "GetKey") ?? FindCall("UnityEngine.Input", "GetKeyDown")) != null;
+    if (getTypes == null && getRes == null && getSetRes == null && getCurRes == null && !padKeys) return 0;
     var host = new TypeDefinition("", "PortHubShims", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, mod.TypeSystem.Object);
     mod.Types.Add(host);
     TypeDefinition Corlib(string ns, string n) => new TypeReference(ns, n, mod, mod.TypeSystem.CoreLibrary).Resolve();
     var dbg = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.Debug")?.Resolve();
     var redirect = new Dictionary<string, MethodDefinition>();
+    MethodDefinition? vsyncShim = null;
     if (getTypes != null)
     {
         var typeArr = new ArrayType(mod.ImportReference(Corlib("System", "Type")));
@@ -835,7 +843,50 @@ static int Shims(ModuleDefinition mod)
         il.Append(done); il.Emit(OpCodes.Ret);
         redirect["UnityEngine.Screen::get_currentResolution"] = m;
     }
+    // PATCH_FPS=60: Android players run at 30 fps unless the game sets a target; desktop games leave it unlimited.
+    // Wherever the game sets its vsync option the target is set too (it only counts while vsync is off).
+    if (Environment.GetEnvironmentVariable("PATCH_FPS") is { } fps && FindCall("UnityEngine.QualitySettings", "set_vSyncCount") is { } setVsync)
+    {
+        var app = new TypeReference("UnityEngine", "Application", mod, setVsync.DeclaringType.Scope);
+        var setFps = new MethodReference("set_targetFrameRate", mod.TypeSystem.Void, app);
+        setFps.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Int32));
+        var m = new MethodDefinition("SetVSync", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Void);
+        m.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Int32));
+        host.Methods.Add(m);
+        var il = m.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, setVsync);
+        il.Emit(OpCodes.Ldc_I4, int.Parse(fps)); il.Emit(OpCodes.Call, setFps); il.Emit(OpCodes.Ret);
+        vsyncShim = m;
+    }
     int n = 0;
+    // PATCH_PADKEYS=1: Unity's Android player also reports some gamepad buttons as keyboard keys (Start as Return, the
+    // shoulders as Shift), so a game that switches between pad and keyboard prompts keeps flipping. Keyboard keys
+    // (KeyCode below Mouse0, 323) read as up while any gamepad button (JoystickButton0-19, 330-349) is down.
+    if (padKeys)
+        foreach (var name in new[] { "GetKey", "GetKeyDown" })
+        {
+            var orig = mod.GetTypes().SelectMany(t => t.Methods).Where(x => x.HasBody).SelectMany(x => x.Body.Instructions).Select(i => i.Operand as MethodReference)
+                .FirstOrDefault(r => r != null && r.DeclaringType.FullName == "UnityEngine.Input" && r.Name == name && r.Parameters[0].ParameterType.FullName == "UnityEngine.KeyCode");
+            if (orig == null) continue;
+            var held = new MethodReference("GetKey", mod.TypeSystem.Boolean, orig.DeclaringType);
+            held.Parameters.Add(new ParameterDefinition(orig.Parameters[0].ParameterType));
+            var m = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Boolean);
+            m.Parameters.Add(new ParameterDefinition(orig.Parameters[0].ParameterType));
+            host.Methods.Add(m);
+            m.Body.InitLocals = true; var k = new VariableDefinition(mod.TypeSystem.Int32); m.Body.Variables.Add(k);
+            var il = m.Body.GetILProcessor();
+            var no = il.Create(OpCodes.Ldc_I4_0); var yes = il.Create(OpCodes.Ldc_I4_1); var loop = il.Create(OpCodes.Ldloc, k);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Call, orig); il.Emit(OpCodes.Brfalse, no);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldc_I4, 323); il.Emit(OpCodes.Bge, yes);
+            il.Emit(OpCodes.Ldc_I4, 330); il.Emit(OpCodes.Stloc, k);
+            il.Append(loop); il.Emit(OpCodes.Call, held); il.Emit(OpCodes.Brtrue, no);
+            il.Emit(OpCodes.Ldloc, k); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, k);
+            il.Emit(OpCodes.Ldloc, k); il.Emit(OpCodes.Ldc_I4, 350); il.Emit(OpCodes.Blt, loop);
+            il.Append(yes); il.Emit(OpCodes.Ret); il.Append(no); il.Emit(OpCodes.Ret);
+            foreach (var t in mod.GetTypes()) if (t != host) foreach (var mm in t.Methods.Where(x => x.HasBody))
+                foreach (var i in mm.Body.Instructions)
+                    if (i.Operand is MethodReference r && r.FullName == orig.FullName) { i.Operand = m; n++; }
+        }
     // Screen.SetResolution with a portrait size (from that list, or saved in the game's settings): swap it to landscape.
     var setResCalls = mod.GetTypes().SelectMany(t => t.Methods).Where(x => x.HasBody).SelectMany(x => x.Body.Instructions)
         .Select(i => i.Operand as MethodReference).Where(r => r != null && r.DeclaringType.FullName == "UnityEngine.Screen" && r.Name == "SetResolution")
@@ -872,6 +923,8 @@ static int Shims(ModuleDefinition mod)
         foreach (var i in mm.Body.Instructions)
             if (i.Operand is MethodReference r && redirect.TryGetValue(r.DeclaringType.FullName + "::" + r.Name, out var to) && r.Parameters.Count == 0)
             { i.OpCode = OpCodes.Call; i.Operand = to; n++; }
+            else if (vsyncShim != null && i.Operand is MethodReference v && v.DeclaringType.FullName == "UnityEngine.QualitySettings" && v.Name == "set_vSyncCount")
+            { i.Operand = vsyncShim; n++; }
     Console.WriteLine($"  shims: redirected {n} calls");
     return n;
 }

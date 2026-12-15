@@ -82,7 +82,10 @@ class UnityBuilder(
             val saves = savesDir(folder)
 
             progress(null, "Preparing the game for Android")
-            run("prepare", game.path, player.path, assets.path, *listOfNotNull(libs?.path).toTypedArray())
+            run(
+                "prepare", game.path, player.path, assets.path, *listOfNotNull(libs?.path).toTypedArray(),
+                env = if (spec.streamsInShared) mapOf("PREP_STREAMS" to "1") else emptyMap(),
+            )
             // Unity 5's player won't start without its settings.xml and splash.png in the APK's assets/bin/Data.
             File(player, "Apk/assets/bin/Data").listFiles()?.filter { it.isFile }?.forEach { f ->
                 File(assets, "bin/Data/${f.name}").takeUnless { it.exists() }?.let { f.copyTo(it) }
@@ -98,6 +101,9 @@ class UnityBuilder(
                 if (spec.androidInput) put("PATCH_ANDROID_INPUT", assetFile("PortHub.AndroidInput.dll").path)
                 if (spec.replace.isNotEmpty()) put("PATCH_REPLACE", spec.replace.joinToString(",") { assetFile(it).path })
                 if (spec.dataPathInShared) put("PATCH_DATAPATH", streaming.parentFile!!.path)
+                spec.frameRate?.let { put("PATCH_FPS", it.toString()) }
+                if (spec.noPadKeyboardKeys) put("PATCH_PADKEYS", "1")
+                if (spec.gameArgs.isNotEmpty()) put("PATCH_ARGS", spec.gameArgs)
             }
             run("patch", File(game, "Managed").path, File(assets, "bin/Data/Managed").path, spec.stubLibs.joinToString(","), env = env)
             if (spec.mods.isNotEmpty()) installMods(spec.mods, File(saves, "Mods"))
@@ -119,6 +125,8 @@ class UnityBuilder(
                 if (bundles.isNotEmpty()) convertShaders(bundles, File(work, "shaders"), "Converting the game's bundles", progress)
                 markConverted(streaming, game, bundles)
             }
+
+            if (spec.streamsInShared) storeStreams(game, File(assets, "bin/Data"), dataDir(folder), progress)
 
             val zips = if (spec.dataZips) writeDataZips(File(assets, "bin/Data"), dataDir(folder), progress) else emptyList()
 
@@ -292,6 +300,31 @@ class UnityBuilder(
             }
         }
         work.deleteRecursively()
+    }
+
+    /**
+     * [UnitySpec.streamsInShared]: the patcher's streams command copies the game's .resS and .resource files from the
+     * download to [dest] (over 1.9 GB in parts) and points the serialized files in [data] at them. A rebuild keeps the
+     * parts that are already there.
+     */
+    private suspend fun storeStreams(game: File, data: File, dest: File, progress: (Float?, String) -> Unit) {
+        fun isStream(n: String) = ".resS" in n || ".resource" in n
+        val total = game.listFiles()?.filter { it.isFile && isStream(it.name) }?.sumOf { it.length() } ?: 0
+        dest.mkdirs()
+        val there = dest.listFiles()?.filter { isStream(it.name) }?.sumOf { it.length() } ?: 0
+        val free = dest.usableSpace
+        check(free + there > total + (64L shl 20)) {
+            "Not enough space in Internal storage for the game's data: it needs ${total / (1L shl 30) + 1} GB, " +
+                "and ${free / (1L shl 30)} GB is free"
+        }
+        progress(null, "Storing the game's data: ${total / (1L shl 20)} MB")
+        val step = Regex("""^stored at (\d+) of (\d+) MB""")
+        run("streams", data.path, dest.path, dest.path, game.path) { line ->
+            step.find(line)?.let { m ->
+                val (done, all) = m.destructured
+                progress(done.toFloat() / all.toFloat().coerceAtLeast(1f), "Storing the game's data: $done of $all MB")
+            }
+        }
     }
 
     private fun isBundle(f: File): Boolean = f.inputStream().use { i ->

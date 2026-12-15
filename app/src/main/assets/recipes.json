@@ -3985,6 +3985,81 @@
       "notes": "Runs the Windows version on Unity's own Android player, with its Direct3D 11 shaders converted to OpenGL ES 3 and PortHub's patches. PortHub builds the game's app on this device: the first time it downloads Unity's Android player (about 530 MB) and reads part of Unity's Linux Editor download for Mono's libraries (about 250 MB). It copies the game's bundles (1.6 GB) to Internal storage/PortHub/Bomb Rush Cyberfunk and converts their shaders, which takes a while the first time. Allow storage access when the game asks. Steam is switched off: no achievements; the cloud button copies your Steam Cloud saves to the device (download only)."
     },
     {
+      "id": "darkwood-unity",
+      "name": "Darkwood (PortHub Unity runner)",
+      "game": "Darkwood",
+      "steamAppIds": [
+        274520
+      ],
+      "steam": {
+        "os": "linux",
+        "branches": [
+          "public"
+        ],
+        "osArch": "64",
+        "depots": [
+          274523
+        ]
+      },
+      "apk": {
+        "packageName": "dev.porthub.darkwood"
+      },
+      "data": {
+        "mode": "unity"
+      },
+      "saves": {
+        "cloud": "%WinAppDataLocalLow%Acid Wizard Studio/Darkwood/",
+        "target": "PortHub/Darkwood/Saves",
+        "exclude": [
+          "Unity/",
+          "Player.log",
+          "Player-prev.log",
+          "output_log.txt"
+        ]
+      },
+      "unity": {
+        "player": {
+          "version": "2021.3.30f1",
+          "url": "https://download.unity3d.com/download_unity/b4360d7cdac4/MacEditorTargetInstaller/UnitySetup-Android-Support-for-Editor-2021.3.30f1.pkg",
+          "sha256": "57fae6037195e8d245db273bcefcde362a944c434913c6f17d3ecf799b75e7aa",
+          "size": 554211350,
+          "libs": [
+            "Variations/mono/Release/Libs/armeabi-v7a/libmain.so",
+            "Variations/mono/Release/Libs/armeabi-v7a/libunity.so",
+            "Variations/mono/Release/MonoLibs/armeabi-v7a/libmonobdwgc-2.0.so",
+            "Variations/mono/Release/MonoLibs/armeabi-v7a/libmono-native.so",
+            "Variations/mono/Release/MonoLibs/armeabi-v7a/libMonoPosixHelper.so"
+          ],
+          "patchLibunity": false
+        },
+        "dataDir": "Darkwood_Data",
+        "packageName": "dev.porthub.darkwood",
+        "stubLibs": [
+          "steam_api",
+          "sdkencryptedappticket",
+          "libsteam_api",
+          "SDL2",
+          "libSDL2-2.0.so.0"
+        ],
+        "settings": [
+          "BuildSettings.m_GraphicsAPIs=21"
+        ],
+        "bootConfigRemove": [
+          "gfx-enable-gfx-jobs",
+          "gfx-enable-native-gfx-jobs",
+          "single-instance"
+        ],
+        "streaming": false,
+        "streamsInShared": true,
+        "frameRate": 60,
+        "gameArgs": "-forceTexUnload -forceAudioUnload",
+        "noPadFallbackKeys": true,
+        "noPadKeyboardKeys": true
+      },
+      "experimental": true,
+      "notes": "Runs the Linux version on Unity's own Android player with Vulkan, with PortHub's patches. PortHub builds the game's app on this device: the first time it downloads Unity's Android player (about 530 MB). It also stores the game's textures, sounds and videos (4.2 GB) in Internal storage/PortHub/Darkwood. Allow storage access when the game asks. The first load of a new game takes about a minute. Steam is switched off: no achievements; the cloud button copies your Steam Cloud saves to the device (download only)."
+    },
+    {
       "id": "ori-de-unity",
       "verified": true,
       "name": "Ori and the Blind Forest: Definitive Edition (PortHub Unity runner)",

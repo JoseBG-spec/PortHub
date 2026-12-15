@@ -3986,6 +3986,7 @@
     },
     {
       "id": "darkwood-unity",
+      "verified": true,
       "name": "Darkwood (PortHub Unity runner)",
       "game": "Darkwood",
       "steamAppIds": [
@@ -4057,7 +4058,7 @@
         "noPadKeyboardKeys": true
       },
       "experimental": true,
-      "notes": "Runs the Linux version on Unity's own Android player with Vulkan, with PortHub's patches. PortHub builds the game's app on this device: the first time it downloads Unity's Android player (about 530 MB). It also stores the game's textures, sounds and videos (4.2 GB) in Internal storage/PortHub/Darkwood. Allow storage access when the game asks. The first load of a new game takes about a minute. Steam is switched off: no achievements; the cloud button copies your Steam Cloud saves to the device (download only)."
+      "notes": "Runs the Linux version on Unity's own Android player with Vulkan, with PortHub's patches. PortHub builds the game's app on this device: the first time it downloads Unity's Android player (about 530 MB). It also stores the game's textures, sounds and videos (4.2 GB) in Internal storage/PortHub/Darkwood. Allow storage access when the game asks. The first load of a new game takes about a minute. Play with a controller: there are no touch controls yet. Steam is switched off: no achievements; the cloud button copies your Steam Cloud saves to the device (download only)."
     },
     {
       "id": "ori-de-unity",

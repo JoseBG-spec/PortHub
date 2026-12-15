@@ -299,6 +299,16 @@ data class UnitySpec(
      * storage/PortHub/<game>/Data, which the player mounts (porthub.properties "data="), instead of into the APK.
      */
     val dataZips: Boolean = false,
+    /**
+     * Unity 2018+ games too big for an APK: the streamed data (.resS and .resource files: textures, meshes, sounds,
+     * videos) goes to Internal storage/PortHub/<game>/Data, and the game's data names it there by its full path. The
+     * rest stays in the APK. Darkwood streams 4.1 GB.
+     */
+    val streamsInShared: Boolean = false,
+    /** Frame rate target, set where the game sets its vsync option. Android players run at 30 fps without one. */
+    val frameRate: Int? = null,
+    /** Options the game reads from its own command line (Environment.GetCommandLineArgs), e.g. "-forceTexUnload". */
+    val gameArgs: String = "",
     /** Copy the game's StreamingAssets to shared storage. Off for games whose StreamingAssets the player can't use. */
     val streaming: Boolean = true,
     /**
@@ -312,6 +322,12 @@ data class UnitySpec(
      * 2 opens its chat box, and with it the on-screen keyboard.
      */
     val noPadFallbackKeys: Boolean = false,
+    /**
+     * The same for the keys Unity's own player makes from gamepad buttons (Start as Return, the shoulders as Shift):
+     * the game's code reads no keyboard keys while a gamepad button is down. For games that switch between gamepad and
+     * keyboard prompts by what was used last: Darkwood left gamepad mode on every press of Start.
+     */
+    val noPadKeyboardKeys: Boolean = false,
     /**
      * Unity PlayerPrefs integers set the first time the game starts (keys the game hasn't saved yet), for settings
      * that suit the device better than the game's own defaults. TUNIC: SSAO and depth of field off, which keeps

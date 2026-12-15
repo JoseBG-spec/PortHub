@@ -21,6 +21,8 @@ static class Prep
         var data = Path.Combine(outAssets, "bin", "Data");
         if (Directory.Exists(data)) Directory.Delete(data, true);
         var skipTop = new HashSet<string>(StringComparer.Ordinal) { "Plugins", "Mono", "MonoBleedingEdge", "x86", "x86_64", "StreamingAssets" };
+        // PREP_STREAMS=1: the streams command takes the .resS and .resource files from the game folder itself.
+        bool skipStreams = Environment.GetEnvironmentVariable("PREP_STREAMS") == "1";
         int copied = 0;
         foreach (var f in Directory.EnumerateFiles(game, "*", SearchOption.AllDirectories))
         {
@@ -29,6 +31,7 @@ static class Prep
             if (top != rel && skipTop.Contains(top)) continue;
             var name = Path.GetFileName(f);
             if (name.EndsWith(".mdb") || name.EndsWith(".pdb") || name == "output_log.txt") continue;
+            if (skipStreams && top == rel && Streams.IsStream(name)) continue;
             var dst = Path.Combine(data, rel);
             Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
             File.Copy(f, dst, true);
@@ -64,6 +67,7 @@ static class Prep
         // Mono's configuration where the Android player looks for it.
         var oldMono = Path.Combine(game, "Mono", "etc", "mono");
         var newMono = Path.Combine(gameRoot, "MonoBleedingEdge", "etc");
+        if (!Directory.Exists(newMono)) newMono = Path.Combine(game, "MonoBleedingEdge", "etc");   // Linux builds keep it inside the data folder
         if (Directory.Exists(oldMono))       // Unity 2017: Managed/mono/2.0/machine.config
         {
             var mcDir = Path.Combine(managed, "mono", "2.0");

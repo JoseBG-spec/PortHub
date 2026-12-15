@@ -168,6 +168,7 @@ into one tap.
 | Enter the Gungeon | Unity runner: the Linux build on Unity's Android player, with our own sound player standing in for Wwise. |
 | Stacklands | Unity runner: the Windows build, with Direct3D shaders converted to OpenGL ES and gamepad support added. |
 | Bomb Rush Cyberfunk | Unity runner: the Windows build, with its asset bundles converted on the device. |
+| Darkwood | Unity runner: the Linux build, with its 4 GB of textures and sound kept in shared storage and gamepad mode fixed. Needs a controller. |
 | Ori and the Blind Forest: DE | Unity runner: Unity 5.3, with our own controller support. |
 | Risk of Rain 2 | Unity runner: the Windows build with sound, tuned to fix garbage-collection stutter. |
 | Celeste | Embed build: your Steam files go inside CelesteAndroid's APK, which imports them on first launch. |
@@ -311,6 +312,7 @@ PortHub updates itself (`AppUpdater.kt`): on start it checks this repo's latest 
 switchable in Accounts) and offers to install it. For each release, raise `versionCode` and `versionName` in
 `app/build.gradle.kts`, tag it `v<versionName>` and attach the APK with `arm64` in its name
 (`PortHub-<version>-arm64.apk`). Drafts and pre-releases aren't offered.
+Release builds also need `-Pporthub.hadesAssets=<folder>` (see `tools/hades-runner`), or Hades I is left out of the APK.
 
 | Path | What it does |
 | --- | --- |

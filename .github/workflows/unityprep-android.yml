@@ -6,6 +6,13 @@ name: Unity prep for Android
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - thor-edition
+    paths:
+      - "tools/unity-runner/patcher/**"
+      - "tools/unity-runner/shaderxlat/**"
+      - ".github/workflows/unityprep-android.yml"
 
 permissions:
   contents: read

@@ -1037,8 +1037,8 @@ static void StubMethod(MethodDefinition m, ModuleDefinition mod, int? intResult 
     il.Emit(OpCodes.Ret);
 }
 
-// Risk of Rain 2 (32-bit Android): free unused scene assets + force camera HDR off on LoadSceneMode.Single
-// transitions and CameraRigController.Start, keeping VmSize below the 4 GB 32-bit virtual limit.
+// Risk of Rain 2 (32-bit Android): free unused scene assets before/after scene transitions and force camera HDR off
+// on scene loads and CameraRigController.Start, keeping VmSize below the 4 GB 32-bit virtual limit.
 static int RoR2SceneCleanup(ModuleDefinition mod)
 {
     var awake = mod.GetType("RoR2.RoR2Application")?.Methods.FirstOrDefault(m => m.Name == "Awake" && m.HasBody);
@@ -1054,12 +1054,18 @@ static int RoR2SceneCleanup(ModuleDefinition mod)
         return 0;
     }
     var addSceneLoaded = mod.ImportReference(sceneMgrDef.Methods.First(x => x.Name == "add_sceneLoaded" && x.Parameters.Count == 1));
+    var addSceneUnloadedMethod = sceneMgrDef.Methods.FirstOrDefault(x => x.Name == "add_sceneUnloaded" && x.Parameters.Count == 1);
+    var addSceneUnloaded = addSceneUnloadedMethod != null ? mod.ImportReference(addSceneUnloadedMethod) : null;
     var sceneRef = mod.ImportReference(sceneDef);
     var loadModeRef = mod.ImportReference(loadModeDef);
     var sceneGetName = mod.ImportReference(sceneDef.Methods.First(x => x.Name == "get_name" && x.Parameters.Count == 0));
     var unloadUnused = mod.ImportReference(resourcesDef.Methods.First(x => x.Name == "UnloadUnusedAssets" && x.Parameters.Count == 0));
     var getAllCams = mod.ImportReference(camDef.Methods.First(x => x.Name == "get_allCameras" && x.Parameters.Count == 0));
     var setAllowHdr = mod.ImportReference(camDef.Methods.First(x => x.Name == "set_allowHDR" && x.Parameters.Count == 1));
+    var timeDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.Time")?.Resolve()
+        ?? sceneMgrDef.Module.GetType("UnityEngine.Time");
+    var getRealtimeMethod = timeDef?.Methods.FirstOrDefault(x => x.Name == "get_realtimeSinceStartup" && x.Parameters.Count == 0);
+    var getRealtime = getRealtimeMethod != null ? mod.ImportReference(getRealtimeMethod) : null;
     var actionCtor = mod.GetMemberReferences().OfType<MethodReference>().FirstOrDefault(m =>
         m.DeclaringType.FullName == "UnityEngine.Events.UnityAction`2<UnityEngine.SceneManagement.Scene,UnityEngine.SceneManagement.LoadSceneMode>" && m.Name == ".ctor");
     if (actionCtor == null)
@@ -1072,6 +1078,20 @@ static int RoR2SceneCleanup(ModuleDefinition mod)
         actionCtor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Object));
         actionCtor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.IntPtr));
     }
+    MethodReference? action1Ctor = mod.GetMemberReferences().OfType<MethodReference>().FirstOrDefault(m =>
+        m.DeclaringType.FullName == "UnityEngine.Events.UnityAction`1<UnityEngine.SceneManagement.Scene>" && m.Name == ".ctor");
+    if (action1Ctor == null)
+    {
+        var action1Def = sceneMgrDef.Module.GetType("UnityEngine.Events.UnityAction`1");
+        if (action1Def != null)
+        {
+            var ga1 = new GenericInstanceType(mod.ImportReference(action1Def));
+            ga1.GenericArguments.Add(sceneRef);
+            action1Ctor = new MethodReference(".ctor", mod.TypeSystem.Void, ga1) { HasThis = true };
+            action1Ctor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Object));
+            action1Ctor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.IntPtr));
+        }
+    }
     var gcCollect = mod.GetMemberReferences().OfType<MethodReference>().FirstOrDefault(m =>
         m.DeclaringType.FullName == "System.GC" && m.Name == "Collect" && m.Parameters.Count == 0)
         ?? new TypeReference("System", "GC", mod, mod.TypeSystem.CoreLibrary).Resolve()?.Methods.FirstOrDefault(x => x.Name == "Collect" && x.Parameters.Count == 0);
@@ -1081,10 +1101,16 @@ static int RoR2SceneCleanup(ModuleDefinition mod)
     var dbgLog = dbgDef != null ? mod.ImportReference(dbgDef.Methods.FirstOrDefault(x => x.Name == "Log" && x.Parameters.Count == 1)) : null;
     var strDef = new TypeReference("System", "String", mod, mod.TypeSystem.CoreLibrary).Resolve();
     var strFmt = mod.ImportReference(strDef.Methods.First(x => x.Name == "Format" && x.Parameters.Count == 3 && x.Parameters[1].ParameterType.FullName == "System.Object"));
+    var strConcat = mod.ImportReference(strDef.Methods.First(x =>
+        x.Name == "Concat" && x.Parameters.Count == 2 &&
+        x.Parameters[0].ParameterType.FullName == "System.String" &&
+        x.Parameters[1].ParameterType.FullName == "System.String"));
 
     var host = new TypeDefinition("", "PortHubSceneCleanup", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, mod.TypeSystem.Object);
     var hooked = new FieldDefinition("hooked", FieldAttributes.Private | FieldAttributes.Static, mod.TypeSystem.Boolean);
+    var nextPreCleanup = new FieldDefinition("nextPreCleanup", FieldAttributes.Private | FieldAttributes.Static, mod.TypeSystem.Single);
     host.Fields.Add(hooked);
+    host.Fields.Add(nextPreCleanup);
     mod.Types.Add(host);
 
     // static int DisableAllCameraHdr()
@@ -1108,6 +1134,52 @@ static int RoR2SceneCleanup(ModuleDefinition mod)
     dil.Append(dNext); dil.Emit(OpCodes.Ldc_I4_1); dil.Emit(OpCodes.Add); dil.Emit(OpCodes.Stloc, vI);
     dil.Append(dCond); dil.Emit(OpCodes.Ldloc, vArr); dil.Emit(OpCodes.Ldlen); dil.Emit(OpCodes.Conv_I4); dil.Emit(OpCodes.Blt, dBody);
     dil.Emit(OpCodes.Ldloc, vN); dil.Emit(OpCodes.Ret);
+
+    // static void PreTransitionCleanup()
+    var preCleanup = new MethodDefinition("PreTransitionCleanup", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Void);
+    host.Methods.Add(preCleanup);
+    var pil = preCleanup.Body.GetILProcessor();
+    var pDone = pil.Create(OpCodes.Ret);
+    if (getRealtime != null)
+    {
+        preCleanup.Body.InitLocals = true;
+        var vNow = new VariableDefinition(mod.TypeSystem.Single);
+        preCleanup.Body.Variables.Add(vNow);
+        pil.Emit(OpCodes.Call, getRealtime); pil.Emit(OpCodes.Stloc, vNow);
+        pil.Emit(OpCodes.Ldloc, vNow); pil.Emit(OpCodes.Ldsfld, nextPreCleanup); pil.Emit(OpCodes.Blt, pDone);
+        pil.Emit(OpCodes.Ldloc, vNow); pil.Emit(OpCodes.Ldc_R4, 2f); pil.Emit(OpCodes.Add); pil.Emit(OpCodes.Stsfld, nextPreCleanup);
+    }
+    pil.Emit(OpCodes.Call, gcCollect);
+    pil.Emit(OpCodes.Call, unloadUnused); pil.Emit(OpCodes.Pop);
+    if (dbgLog != null)
+    {
+        pil.Emit(OpCodes.Ldstr, "PORTHUB PreSceneCleanup");
+        pil.Emit(OpCodes.Call, dbgLog);
+    }
+    pil.Append(pDone);
+
+    // static void OnSceneUnloaded(Scene scene)
+    MethodDefinition? onUnloaded = null;
+    if (addSceneUnloaded != null && action1Ctor != null)
+    {
+        onUnloaded = new MethodDefinition("OnSceneUnloaded", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Void);
+        onUnloaded.Parameters.Add(new ParameterDefinition("scene", ParameterAttributes.None, sceneRef));
+        host.Methods.Add(onUnloaded);
+        var uil = onUnloaded.Body.GetILProcessor();
+        uil.Emit(OpCodes.Call, gcCollect);
+        uil.Emit(OpCodes.Call, unloadUnused); uil.Emit(OpCodes.Pop);
+        if (dbgLog != null)
+        {
+            uil.Emit(OpCodes.Ldstr, "PORTHUB SceneUnloaded ");
+            uil.Emit(OpCodes.Ldarga, onUnloaded.Parameters[0]); uil.Emit(OpCodes.Call, sceneGetName);
+            uil.Emit(OpCodes.Call, strConcat); uil.Emit(OpCodes.Call, dbgLog);
+        }
+        uil.Emit(OpCodes.Ret);
+    }
+    else
+    {
+        Console.Error.WriteLine("  warning: RoR2SceneCleanup sceneUnloaded hook skipped (missing UnityEngine.CoreModule API)");
+    }
 
     // static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     var onLoaded = new MethodDefinition("OnSceneLoaded", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Void);
@@ -1141,10 +1213,36 @@ static int RoR2SceneCleanup(ModuleDefinition mod)
     ril.Emit(OpCodes.Ldc_I4_1); ril.Emit(OpCodes.Stsfld, hooked);
     ril.Emit(OpCodes.Ldnull); ril.Emit(OpCodes.Ldftn, onLoaded); ril.Emit(OpCodes.Newobj, actionCtor);
     ril.Emit(OpCodes.Call, addSceneLoaded);
+    if (addSceneUnloaded != null && action1Ctor != null && onUnloaded != null)
+    {
+        ril.Emit(OpCodes.Ldnull); ril.Emit(OpCodes.Ldftn, onUnloaded); ril.Emit(OpCodes.Newobj, action1Ctor);
+        ril.Emit(OpCodes.Call, addSceneUnloaded);
+    }
     ril.Append(rDone);
 
     var ail = awake.Body.GetILProcessor();
     ail.InsertBefore(awake.Body.Instructions[0], ail.Create(OpCodes.Call, reg));
+
+    int preHooks = 0;
+    foreach (var (typeName, methodName) in new[]
+    {
+        ("RoR2.Stage", "BeginAdvanceStage"),
+        ("RoR2.Networking.NetworkManagerSystem", "ServerChangeScene"),
+    })
+    {
+        var targets = mod.GetType(typeName)?.Methods.Where(m => m.Name == methodName && m.HasBody).ToList();
+        if (targets == null || targets.Count == 0)
+        {
+            Console.Error.WriteLine($"  warning: {typeName}.{methodName} not found for PreTransitionCleanup");
+            continue;
+        }
+        foreach (var target in targets)
+        {
+            var til = target.Body.GetILProcessor();
+            til.InsertBefore(target.Body.Instructions[0], til.Create(OpCodes.Call, preCleanup));
+            preHooks++;
+        }
+    }
 
     // Also turn off HDR when CameraRigController spawns gameplay/UI cameras.
     var rigStart = mod.GetType("RoR2.CameraRigController")?.Methods.FirstOrDefault(m => m.Name == "Start" && m.HasBody);
@@ -1159,6 +1257,6 @@ static int RoR2SceneCleanup(ModuleDefinition mod)
             cil.InsertAfter(pop, cil.Create(OpCodes.Ret));
         }
     }
-    Console.WriteLine("  ror2: scene cleanup + disable camera HDR hooked");
+    Console.WriteLine($"  ror2: scene cleanup (loaded{(onUnloaded != null ? "+unloaded" : "")}, {preHooks} pre-transition hooks) + disable camera HDR hooked");
     return 1;
 }

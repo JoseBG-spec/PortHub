@@ -92,9 +92,7 @@ class UnityBuilder(
             File(player, "Apk/assets/bin/Data").listFiles()?.filter { it.isFile }?.forEach { f ->
                 File(assets, "bin/Data/${f.name}").takeUnless { it.exists() }?.let { f.copyTo(it) }
             }
-            if (spec.bootConfigRemove.isNotEmpty()) File(assets, "bin/Data/boot.config").takeIf { it.isFile }?.let { f ->
-                f.writeText(f.readLines().filterNot { l -> l.substringBefore('=') in spec.bootConfigRemove }.joinToString("\n", postfix = "\n"))
-            }
+            patchBootConfig(File(assets, "bin/Data/boot.config"), spec.bootConfigRemove, spec.bootConfigAdd)
             progress(null, "Patching the game")
             val env = buildMap {
                 put("PATCH_STREAMING", streaming.path)
@@ -194,6 +192,7 @@ class UnityBuilder(
 
                 progress(null, "Preparing the game for Android")
                 run("prepare-il2cpp", game.path, player.path, assets.path)
+                patchBootConfig(File(data, "boot.config"), spec.bootConfigRemove, spec.bootConfigAdd)
                 if (spec.settings.isNotEmpty()) run("settings", File(data, "globalgamemanagers").path, *spec.settings.toTypedArray())
                 // "aa/..." patterns name Addressables bundles, which go to the APK's assets/aa
                 val (inAa, inData) = spec.gles3.partition { it.startsWith("aa/") }
@@ -247,6 +246,17 @@ class UnityBuilder(
                 throw t
             }
         }
+
+    private fun patchBootConfig(file: File, remove: List<String>, add: List<String>) {
+        if (remove.isEmpty() && add.isEmpty()) return
+        if (!file.isFile && add.isEmpty()) return
+        val existing = if (file.isFile) file.readLines() else emptyList()
+        val dropKeys = remove.toSet() + add.map { it.substringBefore('=').trim() }
+        val kept = existing.filter { it.isNotBlank() && it.substringBefore('=').trim() !in dropKeys }
+        val lines = kept + add
+        file.parentFile?.mkdirs()
+        file.writeText(if (lines.isEmpty()) "" else lines.joinToString("\n", postfix = "\n"))
+    }
 
     /** Copies [from] to [to] unless [to] already has the same size and is newer (the game folder survives rebuilds). */
     private fun copyIfChanged(from: File, to: File) {

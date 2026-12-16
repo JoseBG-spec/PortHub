@@ -288,6 +288,8 @@ data class UnitySpec(
     val gles3Bundles: Boolean = false,
     /** boot.config keys removed from the game's boot.config, e.g. "gfx-enable-gfx-jobs". */
     val bootConfigRemove: List<String> = emptyList(),
+    /** boot.config "key=value" lines added to assets/bin/Data/boot.config (replacing any existing line with the same key). */
+    val bootConfigAdd: List<String> = emptyList(),
     /** Unity command-line options for the player, e.g. "-force-gles30". */
     val unityArgs: String = "",
     /** Gamepads for desktop builds of the Input System package (PortHub.AndroidInput, tools/unity-runner/androidinput). */

@@ -4460,6 +4460,13 @@
           "sharedassets0.assets"
         ],
         "gles3Bundles": true,
+        "bootConfigAdd": [
+          "memorysetup-cache-allocator-block-size=4194304",
+          "memorysetup-main-allocator-block-size=4194304",
+          "memorysetup-gfx-main-allocator-block-size=4194304",
+          "memorysetup-typetree-allocator-block-size=2097152",
+          "memorysetup-job-temp-allocator-reduction-small-platforms=1"
+        ],
         "unityArgs": "-force-gles30",
         "dataPathInShared": true,
         "noPadFallbackKeys": true,

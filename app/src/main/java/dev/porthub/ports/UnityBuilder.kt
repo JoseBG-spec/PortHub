@@ -44,6 +44,8 @@ class UnityBuilder(
     private val icons: GameIcon,
     /** The signed-in Steam account's SteamID64, or null (for [Il2cppSpec.steamId]). */
     private val steamId: () -> Long? = { null },
+    /** All Steam AppIDs licensed on the signed-in account (games + DLCs). */
+    private val ownedApps: () -> Set<Int> = { emptySet() },
 ) {
     private val tool get() = File(context.applicationInfo.nativeLibraryDir, "libunityprep.so")
     private val shaderTool get() = File(context.applicationInfo.nativeLibraryDir, "libshaderxlat.so")
@@ -104,6 +106,13 @@ class UnityBuilder(
                 spec.frameRate?.let { put("PATCH_FPS", it.toString()) }
                 if (spec.noPadKeyboardKeys) put("PATCH_PADKEYS", "1")
                 if (spec.gameArgs.isNotEmpty()) put("PATCH_ARGS", spec.gameArgs)
+                if ("steam_api64" in spec.stubLibs || "steam_api" in spec.stubLibs) {
+                    val dlcs = ownedApps().filter { it > 0 }.sorted()
+                    if (dlcs.isNotEmpty()) {
+                        android.util.Log.i("UnityBuilder", "Passing ${dlcs.size} owned Steam app IDs to patcher")
+                        put("PATCH_OWNED_DLCS", dlcs.joinToString(","))
+                    }
+                }
             }
             run("patch", File(game, "Managed").path, File(assets, "bin/Data/Managed").path, spec.stubLibs.joinToString(","), env = env)
             if (spec.mods.isNotEmpty()) installMods(spec.mods, File(saves, "Mods"))

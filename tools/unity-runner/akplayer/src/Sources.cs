@@ -119,9 +119,14 @@ namespace PortHub.AkPlayer
     {
         readonly Dictionary<uint, Wem> wems = new Dictionary<uint, Wem>();
         readonly Dictionary<uint, float[]> cache = new Dictionary<uint, float[]>();
+        readonly LinkedList<uint> cacheOrder = new LinkedList<uint>();
+        readonly Dictionary<uint, LinkedListNode<uint>> cacheNodes = new Dictionary<uint, LinkedListNode<uint>>();
+        readonly LinkedList<uint> wemOrder = new LinkedList<uint>();
+        readonly Dictionary<uint, LinkedListNode<uint>> wemNodes = new Dictionary<uint, LinkedListNode<uint>>();
         public List<byte[]> Codebooks;
         public string StreamFolder;   // for streamed media: <folder>/<id>.wem
-        long cachedFloats; const long CacheLimit = 24L * 1024 * 1024; // floats (96 MB)
+        long cachedFloats; const long CacheLimit = 4L * 1024 * 1024; // floats (16 MB)
+        long wemBytes; const long WemCacheLimit = 16L * 1024 * 1024; // raw .wem bytes (16 MB)
 
         readonly Dictionary<uint, Bank> inFile = new Dictionary<uint, Bank>();   // media left in its bank file
 
@@ -130,50 +135,139 @@ namespace PortHub.AkPlayer
             lock (wems)
                 foreach (var kv in b.Media)
                 {
-                    if (b.File != null) { inFile[kv.Key] = b; wems.Remove(kv.Key); continue; }
+                    if (b.File != null)
+                    {
+                        inFile[kv.Key] = b;
+                        Wem old;
+                        if (wems.TryGetValue(kv.Key, out old))
+                        {
+                            wems.Remove(kv.Key);
+                            LinkedListNode<uint> node;
+                            if (wemNodes.TryGetValue(kv.Key, out node))
+                            {
+                                wemOrder.Remove(node);
+                                wemNodes.Remove(kv.Key);
+                                if (old != null && old.Buf != null) wemBytes -= old.Buf.Length;
+                            }
+                        }
+                        continue;
+                    }
                     try { wems[kv.Key] = Wem.Parse(b.Data, kv.Value.Key, kv.Value.Value); } catch { }
                 }
         }
 
         public PcmSource Open(uint sourceId)
         {
-            var s = OpenRaw(sourceId);
-            if (s != null) { Wem w; lock (wems) wems.TryGetValue(sourceId, out w); if (w != null) { s.HdrPos = w.HdrPos; s.HdrDb = w.HdrDb; } }
-            return s;
+            return OpenRaw(sourceId);
         }
 
         PcmSource OpenRaw(uint sourceId)
         {
             Wem w;
             lock (wems)
-                if (!wems.TryGetValue(sourceId, out w) && inFile.ContainsKey(sourceId))
+            {
+                if (wems.TryGetValue(sourceId, out w))
+                {
+                    LinkedListNode<uint> node;
+                    if (wemNodes.TryGetValue(sourceId, out node))
+                    {
+                        wemOrder.Remove(node);
+                        wemOrder.AddLast(node);
+                    }
+                }
+                else if (inFile.ContainsKey(sourceId))
                 {
                     int o; var d = inFile[sourceId].ReadMedia(sourceId, out o);
-                    w = Wem.Parse(d, o, inFile[sourceId].Media[sourceId].Value); wems[sourceId] = w;
+                    w = Wem.Parse(d, o, inFile[sourceId].Media[sourceId].Value);
+                    CacheWemLocked(sourceId, w);
                 }
-                else if (w == null)
+                else
                 {
                     string path = StreamFolder != null ? System.IO.Path.Combine(StreamFolder, sourceId + ".wem") : null;
                     if (path == null || !System.IO.File.Exists(path)) return null;
                     var bytes = System.IO.File.ReadAllBytes(path);
-                    w = Wem.Parse(bytes, 0, bytes.Length); wems[sourceId] = w;
+                    w = Wem.Parse(bytes, 0, bytes.Length);
+                    CacheWemLocked(sourceId, w);
                 }
-            if (w.Codec == WemCodec.ImaAdpcm) return new AdpcmSource(w);
-            if (w.Codec != WemCodec.Vorbis || Codebooks == null) return null;
-            float[] pcm;
-            lock (cache)
-                if (cache.TryGetValue(sourceId, out pcm))
-                    return new MemorySource(pcm, w.Channels, w.SampleRate, Math.Max(0, w.LoopStart), w.LoopEnd);
-            var src = new VorbisSource(w, Codebooks);
-            if (src.Length > 0 && src.Length <= w.SampleRate * 3 && cachedFloats + (long)src.Length * src.Channels < CacheLimit)
-            {
-                pcm = new float[src.Length * src.Channels];
-                int n = src.Read(pcm, 0, src.Length);
-                if (n < src.Length) Array.Resize(ref pcm, n * src.Channels);
-                lock (cache) { cache[sourceId] = pcm; cachedFloats += pcm.Length; }
-                return new MemorySource(pcm, w.Channels, w.SampleRate, Math.Max(0, w.LoopStart), w.LoopEnd);
             }
-            return src;
+            PcmSource s = null;
+            if (w.Codec == WemCodec.ImaAdpcm) s = new AdpcmSource(w);
+            else if (w.Codec == WemCodec.Vorbis && Codebooks != null)
+            {
+                float[] pcm;
+                lock (cache)
+                {
+                    if (cache.TryGetValue(sourceId, out pcm))
+                    {
+                        LinkedListNode<uint> node;
+                        if (cacheNodes.TryGetValue(sourceId, out node))
+                        {
+                            cacheOrder.Remove(node);
+                            cacheOrder.AddLast(node);
+                        }
+                        s = new MemorySource(pcm, w.Channels, w.SampleRate, Math.Max(0, w.LoopStart), w.LoopEnd);
+                    }
+                }
+                if (s == null)
+                {
+                    var src = new VorbisSource(w, Codebooks);
+                    if (src.Length > 0 && src.Length <= w.SampleRate * 3 && (long)src.Length * src.Channels <= CacheLimit)
+                    {
+                        pcm = new float[src.Length * src.Channels];
+                        int n = src.Read(pcm, 0, src.Length);
+                        if (n < src.Length) Array.Resize(ref pcm, n * src.Channels);
+                        lock (cache)
+                        {
+                            if (!cache.ContainsKey(sourceId) && pcm.Length <= CacheLimit)
+                            {
+                                while (cachedFloats + pcm.Length > CacheLimit && cacheOrder.First != null)
+                                {
+                                    uint evict = cacheOrder.First.Value;
+                                    cacheOrder.RemoveFirst();
+                                    cacheNodes.Remove(evict);
+                                    float[] oldPcm;
+                                    if (cache.TryGetValue(evict, out oldPcm))
+                                    {
+                                        cache.Remove(evict);
+                                        cachedFloats -= oldPcm.Length;
+                                    }
+                                }
+                                cache[sourceId] = pcm;
+                                cacheNodes[sourceId] = cacheOrder.AddLast(sourceId);
+                                cachedFloats += pcm.Length;
+                            }
+                        }
+                        s = new MemorySource(pcm, w.Channels, w.SampleRate, Math.Max(0, w.LoopStart), w.LoopEnd);
+                    }
+                    else
+                    {
+                        s = src;
+                    }
+                }
+            }
+            if (s != null) { s.HdrPos = w.HdrPos; s.HdrDb = w.HdrDb; }
+            return s;
+        }
+
+        void CacheWemLocked(uint sourceId, Wem w)
+        {
+            if (w == null || w.Buf == null || w.Buf.Length > WemCacheLimit) return;
+            int len = w.Buf.Length;
+            while (wemBytes + len > WemCacheLimit && wemOrder.First != null)
+            {
+                uint evict = wemOrder.First.Value;
+                wemOrder.RemoveFirst();
+                wemNodes.Remove(evict);
+                Wem old;
+                if (wems.TryGetValue(evict, out old))
+                {
+                    wems.Remove(evict);
+                    if (old != null && old.Buf != null) wemBytes -= old.Buf.Length;
+                }
+            }
+            wems[sourceId] = w;
+            wemNodes[sourceId] = wemOrder.AddLast(sourceId);
+            wemBytes += len;
         }
     }
 }

@@ -176,7 +176,7 @@ class Services(app: Application) {
     val placer = DataPlacer(app)
     val unityPlayer = dev.porthub.ports.UnityPlayerFiles(app, http)
     val unityClassLibs = dev.porthub.ports.UnityClassLibs(app, http)
-    val unityBuilder = dev.porthub.ports.UnityBuilder(app, unityPlayer, unityClassLibs, placer, dev.porthub.ports.GameIcon(steam, http), steamId = { steam.steamId64() })
+    val unityBuilder = dev.porthub.ports.UnityBuilder(app, unityPlayer, unityClassLibs, placer, dev.porthub.ports.GameIcon(steam, http), steamId = { steam.steamId64() }, ownedApps = { steam.ownedAppIds() })
     val macBuilder = dev.porthub.ports.MacBuilder(app, unityBuilder, placer, dev.porthub.ports.GameIcon(steam, http))
     val homeApps = dev.porthub.ports.HomeApps(app, unityBuilder, dev.porthub.ports.GameIcon(steam, http))
     val embedBuilder = dev.porthub.ports.EmbedBuilder(app, unityBuilder)

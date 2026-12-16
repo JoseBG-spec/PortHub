@@ -99,6 +99,9 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
     private val appIndexSer = kotlinx.serialization.builtins.MapSerializer(
         Int.serializer(), AppIndexEntry.serializer())
     @Volatile private var appIndex: Map<Int, AppIndexEntry> = emptyMap()
+    private val ownedAppIdsFile = File(context.filesDir, "steam_owned_appids.json")
+    private val ownedAppIdsSer = ListSerializer(Int.serializer())
+    @Volatile private var ownedApps: Set<Int> = emptySet()
 
     private fun loadAppIndex() {
         appIndex = runCatching { LibraryJson.decodeFromString(appIndexSer, appIndexFile.readText()) }.getOrNull()
@@ -109,6 +112,15 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
 
     private fun saveAppIndex() {
         runCatching { appIndexFile.writeText(LibraryJson.encodeToString(appIndexSer, appIndex)) }
+    }
+
+    private fun loadOwnedAppIds() {
+        val saved = runCatching { LibraryJson.decodeFromString(ownedAppIdsSer, ownedAppIdsFile.readText()).toSet() }.getOrNull()
+        ownedApps = if (!saved.isNullOrEmpty()) saved else appIndex.keys
+    }
+
+    private fun saveOwnedAppIds() {
+        runCatching { ownedAppIdsFile.writeText(LibraryJson.encodeToString(ownedAppIdsSer, ownedApps.sorted())) }
     }
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val httpPool = Dispatchers.IO.limitedParallelism(16)
@@ -227,6 +239,7 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         }
         if (hasSavedLogin) loadCachedLibrary()
         loadAppIndex()
+        loadOwnedAppIds()
         thread(name = "steam-callbacks", isDaemon = true) {
             while (true) {
                 try {
@@ -267,7 +280,9 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
         licenses = emptyList()
         cacheFile.delete()
         appIndexFile.delete()
+        ownedAppIdsFile.delete()
         appIndex = emptyMap()
+        ownedApps = emptySet()
         _library.value = emptyList()
         _state.value = SteamState.SignedOut
     }
@@ -458,6 +473,10 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
             }
         }.awaitAll().flatten().toSortedSet()
         Log.i(TAG, "refresh: ${licenses.size} licenses -> ${appIds.size} app ids")
+        if (appIds.isNotEmpty()) {
+            ownedApps = appIds
+            saveOwnedAppIds()
+        }
 
         val tokens = appIds.chunked(CHUNK).map { chunk ->
             async {
@@ -526,6 +545,9 @@ class SteamManager(context: Context, private val scope: CoroutineScope) {
 
     /** The signed-in account's SteamID64, or null when not signed in. */
     fun steamId64(): Long? = client.steamID?.takeIf { it.isValid }?.convertToUInt64()
+
+    /** All Steam AppIDs licensed on the signed-in account (games + DLCs). */
+    fun ownedAppIds(): Set<Int> = ownedApps.ifEmpty { appIndex.keys }
 
     /** Games in the user's Steam Family library (with names), or none if they aren't in a family. */
     private suspend fun familyGamesFallback(): List<OwnedGame> {

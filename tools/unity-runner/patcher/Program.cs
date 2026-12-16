@@ -285,6 +285,7 @@ if (mode == "patch")
                 cmdFixed++;
             }
         }
+        cmdFixed += RoR2SceneCleanup(mod);
         // Addressables: the catalog holds each bundle's CRC, and converted bundles (gles3) no longer match it, so the
         // player refuses them ("CRC Mismatch"). AssetBundleRequestOptions.Crc reports 0, which skips the check.
         var abOptions = mod.GetType("UnityEngine.ResourceManagement.ResourceProviders.AssetBundleRequestOptions")?.Methods.FirstOrDefault(m => m.Name == "get_Crc" && m.HasBody);
@@ -658,6 +659,8 @@ static int ClearedTemporaries(ModuleDefinition mod)
 // Facepunch.Steamworks (the old Client API, e.g. Risk of Rain 2): with steam_api stubbed, Client.Instance is null and the
 // game calls through it in many places (Client.Instance.App.IsDlcInstalled(...)). Every instance call on a Facepunch
 // type goes through a helper that returns the default value (null, 0, false) when the object is null.
+// When PATCH_OWNED_DLCS lists Steam app IDs owned by the signed-in account, IsDlcInstalled(appId) returns true for
+// those IDs even while Client.Instance is null.
 static int NullSafeFacepunch(ModuleDefinition mod)
 {
     if (mod.Assembly.Name.Name.StartsWith("Facepunch")) return 0;
@@ -667,6 +670,13 @@ static int NullSafeFacepunch(ModuleDefinition mod)
             && r is not GenericInstanceMethod && r.Name != ".ctor" && r.DeclaringType.Resolve() is { IsValueType: false })
         .ToList();
     if (calls.Count == 0) return 0;
+    var ownedDlcs = (Environment.GetEnvironmentVariable("PATCH_OWNED_DLCS") ?? "")
+        .Split(',', StringSplitOptions.RemoveEmptyEntries)
+        .Select(s => uint.TryParse(s.Trim(), out var id) ? id : 0u)
+        .Where(id => id > 0)
+        .Distinct()
+        .OrderBy(id => id)
+        .ToArray();
     var host = new TypeDefinition("", "PortHubFacepunch", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, mod.TypeSystem.Object);
     mod.Types.Add(host);
     var made = new Dictionary<string, MethodDefinition>();
@@ -684,12 +694,31 @@ static int NullSafeFacepunch(ModuleDefinition mod)
             var il = m.Body.GetILProcessor();
             var go = il.Create(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Brtrue, go);
-            if (r.ReturnType.FullName != "System.Void")
+            if (ownedDlcs.Length > 0 && r.DeclaringType.FullName == "Facepunch.Steamworks.App" && r.Name == "IsDlcInstalled" &&
+                r.Parameters.Count == 1 && r.Parameters[0].ParameterType.FullName == "System.UInt32" && r.ReturnType.FullName == "System.Boolean")
             {
-                var v = new VariableDefinition(r.ReturnType); m.Body.Variables.Add(v); m.Body.InitLocals = true;
-                il.Emit(OpCodes.Ldloc, v);
+                var retTrue = il.Create(OpCodes.Ldc_I4_1);
+                foreach (var id in ownedDlcs)
+                {
+                    il.Emit(OpCodes.Ldarg_1);
+                    il.Emit(OpCodes.Ldc_I4, unchecked((int)id));
+                    il.Emit(OpCodes.Beq, retTrue);
+                }
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ret);
+                il.Append(retTrue);
+                il.Emit(OpCodes.Ret);
+                Console.WriteLine($"  facepunch: enabled {ownedDlcs.Length} owned Steam app IDs for IsDlcInstalled");
             }
-            il.Emit(OpCodes.Ret);
+            else
+            {
+                if (r.ReturnType.FullName != "System.Void")
+                {
+                    var v = new VariableDefinition(r.ReturnType); m.Body.Variables.Add(v); m.Body.InitLocals = true;
+                    il.Emit(OpCodes.Ldloc, v);
+                }
+                il.Emit(OpCodes.Ret);
+            }
             il.Append(go);
             for (int a = 0; a < r.Parameters.Count; a++) il.Emit(OpCodes.Ldarg, m.Parameters[a + 1]);
             il.Emit(i.OpCode, r); il.Emit(OpCodes.Ret);
@@ -1006,4 +1035,130 @@ static void StubMethod(MethodDefinition m, ModuleDefinition mod, int? intResult 
     body.Variables.Add(v);
     il.Emit(OpCodes.Ldloc, v);
     il.Emit(OpCodes.Ret);
+}
+
+// Risk of Rain 2 (32-bit Android): free unused scene assets + force camera HDR off on LoadSceneMode.Single
+// transitions and CameraRigController.Start, keeping VmSize below the 4 GB 32-bit virtual limit.
+static int RoR2SceneCleanup(ModuleDefinition mod)
+{
+    var awake = mod.GetType("RoR2.RoR2Application")?.Methods.FirstOrDefault(m => m.Name == "Awake" && m.HasBody);
+    if (awake == null) return 0;
+    var sceneMgrDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.SceneManagement.SceneManager")?.Resolve();
+    var sceneDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.SceneManagement.Scene")?.Resolve();
+    var loadModeDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.SceneManagement.LoadSceneMode")?.Resolve();
+    var resourcesDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.Resources")?.Resolve();
+    var camDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.Camera")?.Resolve();
+    if (sceneMgrDef == null || sceneDef == null || loadModeDef == null || resourcesDef == null || camDef == null)
+    {
+        Console.Error.WriteLine("  warning: RoR2SceneCleanup skipped (missing UnityEngine.CoreModule types)");
+        return 0;
+    }
+    var addSceneLoaded = mod.ImportReference(sceneMgrDef.Methods.First(x => x.Name == "add_sceneLoaded" && x.Parameters.Count == 1));
+    var sceneRef = mod.ImportReference(sceneDef);
+    var loadModeRef = mod.ImportReference(loadModeDef);
+    var sceneGetName = mod.ImportReference(sceneDef.Methods.First(x => x.Name == "get_name" && x.Parameters.Count == 0));
+    var unloadUnused = mod.ImportReference(resourcesDef.Methods.First(x => x.Name == "UnloadUnusedAssets" && x.Parameters.Count == 0));
+    var getAllCams = mod.ImportReference(camDef.Methods.First(x => x.Name == "get_allCameras" && x.Parameters.Count == 0));
+    var setAllowHdr = mod.ImportReference(camDef.Methods.First(x => x.Name == "set_allowHDR" && x.Parameters.Count == 1));
+    var actionCtor = mod.GetMemberReferences().OfType<MethodReference>().FirstOrDefault(m =>
+        m.DeclaringType.FullName == "UnityEngine.Events.UnityAction`2<UnityEngine.SceneManagement.Scene,UnityEngine.SceneManagement.LoadSceneMode>" && m.Name == ".ctor");
+    if (actionCtor == null)
+    {
+        var action2Def = sceneMgrDef.Module.GetType("UnityEngine.Events.UnityAction`2");
+        if (action2Def == null) { Console.Error.WriteLine("  warning: RoR2SceneCleanup skipped (missing UnityAction`2)"); return 0; }
+        var ga = new GenericInstanceType(mod.ImportReference(action2Def));
+        ga.GenericArguments.Add(sceneRef); ga.GenericArguments.Add(loadModeRef);
+        actionCtor = new MethodReference(".ctor", mod.TypeSystem.Void, ga) { HasThis = true };
+        actionCtor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Object));
+        actionCtor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.IntPtr));
+    }
+    var gcCollect = mod.GetMemberReferences().OfType<MethodReference>().FirstOrDefault(m =>
+        m.DeclaringType.FullName == "System.GC" && m.Name == "Collect" && m.Parameters.Count == 0)
+        ?? new TypeReference("System", "GC", mod, mod.TypeSystem.CoreLibrary).Resolve()?.Methods.FirstOrDefault(x => x.Name == "Collect" && x.Parameters.Count == 0);
+    if (gcCollect == null) { Console.Error.WriteLine("  warning: RoR2SceneCleanup skipped (missing GC.Collect)"); return 0; }
+    gcCollect = mod.ImportReference(gcCollect);
+    var dbgDef = mod.GetTypeReferences().FirstOrDefault(r => r.FullName == "UnityEngine.Debug")?.Resolve();
+    var dbgLog = dbgDef != null ? mod.ImportReference(dbgDef.Methods.FirstOrDefault(x => x.Name == "Log" && x.Parameters.Count == 1)) : null;
+    var strDef = new TypeReference("System", "String", mod, mod.TypeSystem.CoreLibrary).Resolve();
+    var strFmt = mod.ImportReference(strDef.Methods.First(x => x.Name == "Format" && x.Parameters.Count == 3 && x.Parameters[1].ParameterType.FullName == "System.Object"));
+
+    var host = new TypeDefinition("", "PortHubSceneCleanup", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, mod.TypeSystem.Object);
+    var hooked = new FieldDefinition("hooked", FieldAttributes.Private | FieldAttributes.Static, mod.TypeSystem.Boolean);
+    host.Fields.Add(hooked);
+    mod.Types.Add(host);
+
+    // static int DisableAllCameraHdr()
+    var camArrT = getAllCams.ReturnType;
+    var disableHdr = new MethodDefinition("DisableAllCameraHdr", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Int32);
+    host.Methods.Add(disableHdr);
+    disableHdr.Body.InitLocals = true;
+    var vArr = new VariableDefinition(camArrT); var vI = new VariableDefinition(mod.TypeSystem.Int32);
+    var vN = new VariableDefinition(mod.TypeSystem.Int32); var vCam = new VariableDefinition(((ArrayType)camArrT).ElementType);
+    foreach (var vd in new[] { vArr, vI, vN, vCam }) disableHdr.Body.Variables.Add(vd);
+    var dil = disableHdr.Body.GetILProcessor();
+    dil.Emit(OpCodes.Call, getAllCams); dil.Emit(OpCodes.Stloc, vArr);
+    dil.Emit(OpCodes.Ldc_I4_0); dil.Emit(OpCodes.Stloc, vN);
+    dil.Emit(OpCodes.Ldc_I4_0); dil.Emit(OpCodes.Stloc, vI);
+    var dCond = dil.Create(OpCodes.Ldloc, vI); var dBody = dil.Create(OpCodes.Ldloc, vArr); var dNext = dil.Create(OpCodes.Ldloc, vI);
+    dil.Emit(OpCodes.Br, dCond);
+    dil.Append(dBody); dil.Emit(OpCodes.Ldloc, vI); dil.Emit(OpCodes.Ldelem_Ref); dil.Emit(OpCodes.Stloc, vCam);
+    dil.Emit(OpCodes.Ldloc, vCam); dil.Emit(OpCodes.Brfalse, dNext);
+    dil.Emit(OpCodes.Ldloc, vCam); dil.Emit(OpCodes.Ldc_I4_0); dil.Emit(OpCodes.Callvirt, setAllowHdr);
+    dil.Emit(OpCodes.Ldloc, vN); dil.Emit(OpCodes.Ldc_I4_1); dil.Emit(OpCodes.Add); dil.Emit(OpCodes.Stloc, vN);
+    dil.Append(dNext); dil.Emit(OpCodes.Ldc_I4_1); dil.Emit(OpCodes.Add); dil.Emit(OpCodes.Stloc, vI);
+    dil.Append(dCond); dil.Emit(OpCodes.Ldloc, vArr); dil.Emit(OpCodes.Ldlen); dil.Emit(OpCodes.Conv_I4); dil.Emit(OpCodes.Blt, dBody);
+    dil.Emit(OpCodes.Ldloc, vN); dil.Emit(OpCodes.Ret);
+
+    // static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    var onLoaded = new MethodDefinition("OnSceneLoaded", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Void);
+    onLoaded.Parameters.Add(new ParameterDefinition("scene", ParameterAttributes.None, sceneRef));
+    onLoaded.Parameters.Add(new ParameterDefinition("mode", ParameterAttributes.None, loadModeRef));
+    host.Methods.Add(onLoaded);
+    onLoaded.Body.InitLocals = true;
+    var vCams = new VariableDefinition(mod.TypeSystem.Int32);
+    onLoaded.Body.Variables.Add(vCams);
+    var oil = onLoaded.Body.GetILProcessor();
+    var done = oil.Create(OpCodes.Ret);
+    oil.Emit(OpCodes.Call, disableHdr); oil.Emit(OpCodes.Stloc, vCams);
+    oil.Emit(OpCodes.Ldarg_1); oil.Emit(OpCodes.Brtrue, done);
+    oil.Emit(OpCodes.Call, gcCollect);
+    oil.Emit(OpCodes.Call, unloadUnused); oil.Emit(OpCodes.Pop);
+    if (dbgLog != null)
+    {
+        oil.Emit(OpCodes.Ldstr, "PORTHUB SceneCleanup {0} hdrOff={1}");
+        oil.Emit(OpCodes.Ldarga, onLoaded.Parameters[0]); oil.Emit(OpCodes.Call, sceneGetName);
+        oil.Emit(OpCodes.Ldloc, vCams); oil.Emit(OpCodes.Box, mod.TypeSystem.Int32);
+        oil.Emit(OpCodes.Call, strFmt); oil.Emit(OpCodes.Call, dbgLog);
+    }
+    oil.Append(done);
+
+    // static void Register()
+    var reg = new MethodDefinition("Register", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, mod.TypeSystem.Void);
+    host.Methods.Add(reg);
+    var ril = reg.Body.GetILProcessor();
+    var rDone = ril.Create(OpCodes.Ret);
+    ril.Emit(OpCodes.Ldsfld, hooked); ril.Emit(OpCodes.Brtrue, rDone);
+    ril.Emit(OpCodes.Ldc_I4_1); ril.Emit(OpCodes.Stsfld, hooked);
+    ril.Emit(OpCodes.Ldnull); ril.Emit(OpCodes.Ldftn, onLoaded); ril.Emit(OpCodes.Newobj, actionCtor);
+    ril.Emit(OpCodes.Call, addSceneLoaded);
+    ril.Append(rDone);
+
+    var ail = awake.Body.GetILProcessor();
+    ail.InsertBefore(awake.Body.Instructions[0], ail.Create(OpCodes.Call, reg));
+
+    // Also turn off HDR when CameraRigController spawns gameplay/UI cameras.
+    var rigStart = mod.GetType("RoR2.CameraRigController")?.Methods.FirstOrDefault(m => m.Name == "Start" && m.HasBody);
+    if (rigStart != null)
+    {
+        var cil = rigStart.Body.GetILProcessor();
+        foreach (var ret in rigStart.Body.Instructions.Where(x => x.OpCode == OpCodes.Ret).ToList())
+        {
+            ret.OpCode = OpCodes.Call; ret.Operand = disableHdr;
+            var pop = cil.Create(OpCodes.Pop);
+            cil.InsertAfter(ret, pop);
+            cil.InsertAfter(pop, cil.Create(OpCodes.Ret));
+        }
+    }
+    Console.WriteLine("  ror2: scene cleanup + disable camera HDR hooked");
+    return 1;
 }

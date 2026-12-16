@@ -4464,7 +4464,7 @@
         "dataPathInShared": true,
         "noPadFallbackKeys": true,
         "env": [
-          "GC_FREE_SPACE_DIVISOR=1"
+          "GC_FREE_SPACE_DIVISOR=6"
         ]
       },
       "experimental": true,
